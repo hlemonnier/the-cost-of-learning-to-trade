@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from .filtering import filter_step
+from .model import REGIME_MODES, regime_mean_rho
 from .numerics import stable_argmax, control_key, manifest_fingerprint
 
 
@@ -21,6 +22,7 @@ CANDIDATE_THETA = np.repeat(np.array([.15, .35, .65]), 3)
 CANDIDATE_KAPPA = np.tile(np.array([.002, .02, .10]), 3)
 POLICIES = ('abstain', 'taker', 'independent', 'myopic', 'noinfo',
             'active', 'full_information')
+EXPLORATION_BASELINES = ('periodic_probe', 'belief_ucb', 'voi1')
 
 
 def array_hash(array):
@@ -41,7 +43,10 @@ class TableBank:
     """Disk-backed tables computed identically for every public support point."""
 
     def __init__(self, directory, horizon, qmax, belief_points, quadrature_points,
-                 belief_overrides=None, *, belief_grid='chebyshev', turnpike_tol=1e-5):
+                 belief_overrides=None, *, belief_grid='chebyshev', turnpike_tol=1e-5,
+                 regime_mode='symmetric'):
+        if regime_mode not in REGIME_MODES:
+            raise ValueError(f'Unknown regime_mode {regime_mode!r}')
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.horizon, self.qmax = horizon, qmax
@@ -49,6 +54,7 @@ class TableBank:
         self.belief_overrides = dict(belief_overrides or {})
         self.belief_grid = belief_grid
         self.turnpike_tol = turnpike_tol
+        self.regime_mode = regime_mode
         self.tables = {}
         self._fingerprints = {}
         self.computation = []
@@ -56,7 +62,7 @@ class TableBank:
     def table(self, theta, kappa, mode):
         from .control import solve_control, save_control, load_control
         points = self.belief_points
-        if mode in {'active', 'noinfo'}:
+        if mode in {'active', 'noinfo', 'voi1'}:
             points = self.belief_overrides.get(f'{theta:g},{kappa:g}', points)
         effective_grid = 'uniform' if mode == 'full' else self.belief_grid
         signature = dict(theta=float(theta), kappa=float(kappa), mode=mode,
@@ -64,7 +70,8 @@ class TableBank:
                          belief_points=points,
                          quadrature_points=self.quadrature_points,
                          belief_grid=effective_grid,
-                         turnpike_tol=self.turnpike_tol)
+                         turnpike_tol=self.turnpike_tol,
+                         regime_mode=self.regime_mode)
         key = control_key(signature)
         if key in self.tables:
             return self.tables[key]
@@ -137,10 +144,14 @@ def interpolate_scores(table, remaining, inventory, signal, beliefs, qmax):
 
 
 class GridPolicy:
-    def __init__(self, mode, fit, episodes, bank):
-        if mode not in {'active', 'noinfo', 'myopic'}:
+    def __init__(self, mode, fit, episodes, bank, *, regime_mode=None):
+        if mode not in {'active', 'noinfo', 'myopic', 'voi1'}:
             raise ValueError(mode)
+        resolved_regime = getattr(bank, 'regime_mode', 'symmetric') if regime_mode is None else regime_mode
+        if resolved_regime not in REGIME_MODES:
+            raise ValueError(f'Unknown regime_mode {resolved_regime!r}')
         self.mode, self.bank = mode, bank
+        self.regime_mode = resolved_regime
         self.tables = bank.learner_tables('active' if mode == 'myopic' else mode)
         self.initial_log_weights = np.array(fit.log_weights, dtype=float, copy=True)
         self.log_weights = np.broadcast_to(self.initial_log_weights,
@@ -153,26 +164,99 @@ class GridPolicy:
         return np.sum(np.exp(self.log_weights)*self.beliefs, axis=1)
 
     def predict_rho(self):
-        return np.sum(np.exp(self.log_weights)*CANDIDATE_THETA[None, :]
-                      *(2*self.beliefs-1), axis=1)
+        mean_rho = regime_mean_rho(self.beliefs, CANDIDATE_THETA[None, :], self.regime_mode)
+        return np.sum(np.exp(self.log_weights) * mean_rho, axis=1)
+
+    def _effective_beliefs(self, observation):
+        return self.beliefs
 
     def choose(self, observation):
         if not 0 <= observation.t < observation.horizon:
             raise ValueError('Cannot choose an action after the terminal horizon')
         remaining = 1 if self.mode == 'myopic' else observation.horizon-observation.t
         weights = np.exp(self.log_weights)
+        beliefs = self._effective_beliefs(observation)
         scores = np.zeros((len(observation.inventory), 11))
         for m, table in enumerate(self.tables):
             scores += weights[:, m, None]*interpolate_scores(
                 table, remaining, observation.inventory, observation.signal,
-                self.beliefs[:, m], self.bank.qmax)
+                beliefs[:, m], self.bank.qmax)
         scores[~observation.admissible_actions] = -np.inf
         return stable_argmax(scores, observation.admissible_actions, axis=1).astype(np.int8)
 
     def update(self, feedback):
         self.beliefs, self.log_weights, self.predictive_loglik = filter_step(
             self.beliefs, self.log_weights, feedback.signal, feedback.return_,
-            feedback.action, feedback.fills, CANDIDATE_THETA, CANDIDATE_KAPPA)
+            feedback.action, feedback.fills, CANDIDATE_THETA, CANDIDATE_KAPPA,
+            regime_mode=self.regime_mode)
+
+
+class PeriodicProbePolicy(GridPolicy):
+    """Intermediate baseline: noinfo DP augmented with deterministic periodic deep probes.
+
+    Avoids absorbing abstention lockout without solving an active Bellman recursion:
+    after `probe_gap` consecutive non-passive periods, submits the cheapest legal deep
+    probe (default action 8; falls back to single-sided deep quote at inventory limits).
+    """
+
+    def __init__(self, fit, episodes, bank, *, probe_gap=12, probe_action=8, regime_mode=None):
+        if isinstance(probe_gap, (bool, np.bool_)) or not isinstance(probe_gap, (int, np.integer)) or probe_gap < 1:
+            raise ValueError('probe_gap must be a positive integer')
+        if probe_action not in range(1, 9):
+            raise ValueError('probe_action must be a passive quoting action in 1..8')
+        super().__init__('noinfo', fit, episodes, bank, regime_mode=regime_mode)
+        self.probe_gap = int(probe_gap)
+        self.probe_action = int(probe_action)
+        self.passive_gap = np.zeros(episodes, dtype=int)
+        self._fallback_order = tuple(dict.fromkeys((self.probe_action, 8, 2, 6, 4, 1, 3)))
+
+    def choose(self, observation):
+        actions = super().choose(observation)
+        if observation.t >= observation.horizon - 1:
+            return actions
+        needs_probe = ((actions == 0) | (actions >= 9)) & (self.passive_gap >= self.probe_gap)
+        if np.any(needs_probe):
+            actions = actions.copy()
+            for ep in np.flatnonzero(needs_probe):
+                mask = observation.admissible_actions[ep]
+                for candidate in self._fallback_order:
+                    if mask[candidate]:
+                        actions[ep] = candidate
+                        break
+        return actions
+
+    def update(self, feedback):
+        is_passive = (feedback.action >= 1) & (feedback.action <= 8)
+        self.passive_gap = np.where(is_passive, 0, self.passive_gap + 1)
+        super().update(feedback)
+
+
+class BeliefUCBPolicy(GridPolicy):
+    """Intermediate baseline: noinfo DP evaluated at an optimistic belief lower bound.
+
+    Replaces b by max(0, b - ucb_coef * sqrt(b * (1 - b))) when scoring actions with
+    remaining > 1, encouraging quoting when regime uncertainty is high while keeping
+    Bayesian filtering exact.
+    """
+
+    def __init__(self, fit, episodes, bank, *, ucb_coef=0.5, regime_mode=None):
+        if isinstance(ucb_coef, (bool, np.bool_)) or not np.isfinite(ucb_coef) or ucb_coef < 0:
+            raise ValueError('ucb_coef must be a finite nonnegative float')
+        super().__init__('noinfo', fit, episodes, bank, regime_mode=regime_mode)
+        self.ucb_coef = float(ucb_coef)
+
+    def _effective_beliefs(self, observation):
+        if observation.t >= observation.horizon - 1 or self.ucb_coef == 0.0:
+            return self.beliefs
+        std = np.sqrt(np.maximum(0.0, self.beliefs * (1.0 - self.beliefs)))
+        return np.clip(self.beliefs - self.ucb_coef * std, 0.0, 1.0)
+
+
+class OneStepVOIPolicy(GridPolicy):
+    """Intermediate baseline: exact 1-step active VOI backup over noinfo continuation."""
+
+    def __init__(self, fit, episodes, bank, *, regime_mode=None):
+        super().__init__('voi1', fit, episodes, bank, regime_mode=regime_mode)
 
 
 class FixedPolicy:

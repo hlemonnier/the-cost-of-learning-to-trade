@@ -10,7 +10,7 @@ from collections.abc import Mapping
 import numpy as np
 from scipy.special import log_ndtr, ndtri, logsumexp
 
-from .model import ACTIONS, MU, SIGMA, fill_probability
+from .model import ACTIONS, MU, REGIME_MODES, SIGMA, fill_probability
 
 
 def _candidate_vectors(candidate_theta, candidate_kappa=None):
@@ -25,14 +25,17 @@ def _candidate_vectors(candidate_theta, candidate_kappa=None):
     return theta, kappa
 
 
-def observation_log_likelihood(signal, return_, actions, fills, candidate_theta):
+def observation_log_likelihood(signal, return_, actions, fills, candidate_theta, *, regime_mode="symmetric"):
     """Log P(selected fills | observed return, current hidden sign, action).
 
     Output shape is (episodes,models,2), hidden signs ordered (-1,+1).
+    Under regime_mode='benign_toxic', H=-1 maps to rho=0 and H=+1 maps to +theta.
     Side outcomes are independent *conditional on return and hidden sign*.
     They are mixed jointly, not separately, over the uncertain hidden sign.
     Unsubmitted sides must be encoded -1; a submitted non-fill is evidence 0.
     """
+    if regime_mode not in REGIME_MODES:
+        raise ValueError(f"Unknown regime_mode {regime_mode!r}; expected one of {sorted(REGIME_MODES)}")
     theta = _candidate_vectors(candidate_theta)
     x = np.atleast_1d(np.asarray(signal))
     r = np.atleast_1d(np.asarray(return_, dtype=float))
@@ -49,8 +52,9 @@ def observation_log_likelihood(signal, return_, actions, fills, candidate_theta)
     if not np.all(fills[~submitted] == -1) or not np.isin(fills[submitted], (0, 1)).all():
         raise ValueError("fill masks must distinguish unsubmitted -1 from observed 0/1")
     z = (r - MU * x) / SIGMA
-    rho = theta[:, None] * np.array([-1., 1.])[None, :]
-    scale = np.sqrt(1 - theta**2)[None, :, None]
+    multipliers = np.array([-1., 1.]) if regime_mode == "symmetric" else np.array([0., 1.])
+    rho = theta[:, None] * multipliers[None, :]
+    scale = np.sqrt(1.0 - rho**2)[None, :, :]
     log_likelihood = np.zeros((len(x), len(theta), 2))
     for side_index, side in enumerate((1, -1)):
         threshold = ndtri(fill_probability(x, side, np.maximum(depths[:, side_index], 0)))
@@ -71,7 +75,8 @@ def _hidden_update(beliefs, log_likelihood, kappa):
     return np.clip(next_beliefs, 0., 1.), log_evidence
 
 
-def filter_step(beliefs, log_weights, signal, return_, actions, fills, candidate_theta, candidate_kappa):
+def filter_step(beliefs, log_weights, signal, return_, actions, fills, candidate_theta, candidate_kappa,
+                *, regime_mode="symmetric"):
     """Update model weights and predict each model's next-period regime belief.
 
     `beliefs[e,m]` is the pre-decision P(H_t=+1) conditional on model m.
@@ -90,7 +95,7 @@ def filter_step(beliefs, log_weights, signal, return_, actions, fills, candidate
     if (np.isnan(log_weights).any() or np.isposinf(log_weights).any()
             or not np.isfinite(logsumexp(log_weights, axis=1)).all()):
         raise ValueError("each episode needs a finite, nonzero parameter prior")
-    log_likelihood = observation_log_likelihood(signal, return_, actions, fills, theta)
+    log_likelihood = observation_log_likelihood(signal, return_, actions, fills, theta, regime_mode=regime_mode)
     if log_likelihood.shape[:2] != beliefs.shape:
         raise ValueError("feedback episode count differs from filter state")
     next_beliefs, model_log_evidence = _hidden_update(beliefs, log_likelihood, kappa)
@@ -126,7 +131,7 @@ class GridFit:
     to_dict = as_dict
 
 
-def fit_grid_posterior(pilot, candidate_theta, candidate_kappa, prior_log_weights=None):
+def fit_grid_posterior(pilot, candidate_theta, candidate_kappa, prior_log_weights=None, *, regime_mode="symmetric"):
     """Fit all pilot episodes exactly within the declared finite model family.
 
     Takes a public PilotData object or mapping with signal, return_, actions,
@@ -145,7 +150,9 @@ def fit_grid_posterior(pilot, candidate_theta, candidate_kappa, prior_log_weight
     beliefs = np.full((episodes, len(theta)), .5)
     episode_ll = np.zeros_like(beliefs)
     for t in range(horizon):
-        observation_ll = observation_log_likelihood(signal[:, t], returns[:, t], actions[:, t], fills[:, t], theta)
+        observation_ll = observation_log_likelihood(
+            signal[:, t], returns[:, t], actions[:, t], fills[:, t], theta, regime_mode=regime_mode,
+        )
         beliefs, evidence = _hidden_update(beliefs, observation_ll, kappa)
         episode_ll += evidence
     log_likelihood = episode_ll.sum(axis=0)

@@ -20,13 +20,16 @@ import numpy as np
 from scipy import sparse
 from scipy.special import log_ndtr, logsumexp, ndtr, ndtri, roots_hermitenorm
 
-from .model import ACTIONS, CP, CT, DEPTH, H, K, LAMBDA, MU, SIGMA, admissible, fill_probability
+from .model import (
+    ACTIONS, CP, CT, DEPTH, H, K, LAMBDA, MU, REGIME_MODES, SIGMA,
+    admissible, fill_probability, regime_mean_rho,
+)
 from .numerics import (CONTROL_FORMAT_VERSION, stable_argmax, numerical_contract,
                        source_fingerprint, build_fingerprint, file_sha256,
                        artifact_fingerprint, control_key)
 
 
-MODES = frozenset(("active", "noinfo", "independent", "taker", "full"))
+MODES = frozenset(("active", "noinfo", "independent", "taker", "full", "voi1"))
 BELIEF_GRIDS = frozenset(("chebyshev", "uniform"))
 
 
@@ -71,6 +74,7 @@ class ControlSolution:
     belief_grid: str = "chebyshev"
     turnpike_horizon: int | None = None
     turnpike_gain: float = 0.0
+    regime_mode: str = "symmetric"
 
     def save(self, path):
         save_control(path, self)
@@ -103,8 +107,10 @@ class ControlSolution:
         return float(np.interp(belief, self.beliefs, v))
 
 
-def _observation_log_outcomes(x, action, theta, nodes):
+def _observation_log_outcomes(x, action, theta, nodes, regime_mode="symmetric"):
     """Return (inventory change, log L_minus(z), log L_plus(z)) for every visible outcome."""
+    if regime_mode not in REGIME_MODES:
+        raise ValueError(f"Unknown regime_mode {regime_mode!r}; expected one of {sorted(REGIME_MODES)}")
     if action >= 9:
         zeros = np.zeros_like(nodes, dtype=np.float64)
         yield (1 if action == 9 else -1), zeros, zeros
@@ -121,14 +127,17 @@ def _observation_log_outcomes(x, action, theta, nodes):
             dq += side * filled
             direction = 1 if filled else -1
             # log_ndtr(-u) preserves deep-tail likelihoods without premature underflow.
-            log_lm += log_ndtr(direction * (threshold + theta * side * nodes) / scale)
+            if regime_mode == "symmetric":
+                log_lm += log_ndtr(direction * (threshold + theta * side * nodes) / scale)
+            else:
+                log_lm += float(log_ndtr(direction * threshold))
             log_lp += log_ndtr(direction * (threshold - theta * side * nodes) / scale)
         yield dq, log_lm, log_lp
 
 
-def _observation_outcomes(x, action, theta, nodes):
+def _observation_outcomes(x, action, theta, nodes, regime_mode="symmetric"):
     """Return (inventory change, L_minus(z), L_plus(z)) for every visible outcome."""
-    for dq, log_lm, log_lp in _observation_log_outcomes(x, action, theta, nodes):
+    for dq, log_lm, log_lp in _observation_log_outcomes(x, action, theta, nodes, regime_mode=regime_mode):
         yield dq, np.exp(log_lm), np.exp(log_lp)
 
 
@@ -144,6 +153,34 @@ def _both_fill_probability(x, bid_depth, ask_depth, theta, nodes, weights):
     # Sign-invariant under H -> -H by symmetry z -> -z of standard normal.
     prob = ndtr((a_bid - theta * nodes) / scale) * ndtr((a_ask + theta * nodes) / scale)
     return float(np.clip(np.dot(weights, prob), 0.0, min(p_bid, p_ask)))
+
+
+def _nonactive_dq_outcomes(x, action, theta, beliefs, nodes, weights, regime_mode="symmetric"):
+    """Exact (dq, prob_by_belief) pairs for non-active modes (scalar quadrature)."""
+    nb = len(beliefs)
+    if action == 0:
+        return ((0, np.ones(nb, dtype=np.float64)),)
+    if action >= 9:
+        return ((1 if action == 9 else -1, np.ones(nb, dtype=np.float64)),)
+    bid_depth, ask_depth = int(ACTIONS[action, 0]), int(ACTIONS[action, 1])
+    if bid_depth >= 0 and ask_depth >= 0:
+        p_bid = float(fill_probability(x, 1, bid_depth))
+        p_ask = float(fill_probability(x, -1, ask_depth))
+        p_both_toxic = _both_fill_probability(x, bid_depth, ask_depth, theta, nodes, weights)
+        if regime_mode == "symmetric":
+            p_both = np.full(nb, p_both_toxic, dtype=np.float64)
+        else:
+            p_both = (1.0 - beliefs) * (p_bid * p_ask) + beliefs * p_both_toxic
+        return (
+            (0, np.maximum(0.0, 1.0 - p_bid - p_ask + 2.0 * p_both)),
+            (1, np.maximum(0.0, p_bid - p_both)),
+            (-1, np.maximum(0.0, p_ask - p_both)),
+        )
+    if bid_depth >= 0:
+        p = float(fill_probability(x, 1, bid_depth))
+        return ((0, np.full(nb, 1.0 - p, dtype=np.float64)), (1, np.full(nb, p, dtype=np.float64)))
+    p = float(fill_probability(x, -1, ask_depth))
+    return ((0, np.full(nb, 1.0 - p, dtype=np.float64)), (-1, np.full(nb, p, dtype=np.float64)))
 
 
 def _scalar_dq_outcomes(x, action, theta, nodes, weights):
@@ -206,11 +243,11 @@ def _belief_kernel(beliefs, kappa, log_lm, log_lp, weights, active):
     return _interpolate_belief_targets(beliefs, target, mass)
 
 
-def _expected_rewards(theta, qmax, beliefs, valid):
+def _expected_rewards(theta, qmax, beliefs, valid, regime_mode="symmetric"):
     """Analytic expected marked-wealth increment minus pre-decision risk."""
     inventory = np.arange(-qmax, qmax+1)
     rewards = np.full((len(inventory), 3, len(beliefs), 11), -np.inf)
-    mean_regime = 2*beliefs-1
+    mean_rho = regime_mean_rho(beliefs, theta, regime_mode)
     for qi, q in enumerate(inventory):
         for xi, x in enumerate((-1, 0, 1)):
             base = q*MU*x-LAMBDA*q*q
@@ -227,12 +264,12 @@ def _expected_rewards(theta, qmax, beliefs, valid):
                         threshold = ndtri(p)
                         density = np.exp(-0.5*threshold*threshold)/np.sqrt(2*np.pi)
                         reward += p*(H+depth*DEPTH-CP+side*MU*x)
-                        reward -= SIGMA*mean_regime*theta*density
+                        reward -= SIGMA*mean_rho*density
                     rewards[qi, xi, :, action] = reward
     return rewards
 
 
-def _build_operator(theta, kappa, qmax, beliefs, quadrature_points, mode):
+def _build_operator(theta, kappa, qmax, beliefs, quadrature_points, mode, regime_mode="symmetric"):
     """Kernel acts on V averaged over next signal, avoiding threefold duplication."""
     started = time.perf_counter()
     effective_theta = 0.0 if mode == "independent" else theta
@@ -245,7 +282,7 @@ def _build_operator(theta, kappa, qmax, beliefs, quadrature_points, mode):
     valid = admissible(np.arange(-qmax, qmax + 1), qmax).copy()
     if mode == "taker":
         valid[:, 1:9] = False
-    rewards = _expected_rewards(effective_theta, qmax, beliefs, valid)
+    rewards = _expected_rewards(effective_theta, qmax, beliefs, valid, regime_mode=regime_mode)
     row_pieces, col_pieces, data_pieces = [], [], []
     if mode == "active":
         for xi, x in enumerate((-1, 0, 1)):
@@ -253,7 +290,9 @@ def _build_operator(theta, kappa, qmax, beliefs, quadrature_points, mode):
                 qs = np.flatnonzero(valid[:, action])
                 if not len(qs):
                     continue
-                for dq, log_lm, log_lp in _observation_log_outcomes(x, action, effective_theta, nodes):
+                for dq, log_lm, log_lp in _observation_log_outcomes(
+                    x, action, effective_theta, nodes, regime_mode=regime_mode
+                ):
                     kernel = _belief_kernel(beliefs, kappa, log_lm, log_lp, weights, True)
                     coo = kernel.tocoo()
                     for qi in qs:
@@ -271,10 +310,12 @@ def _build_operator(theta, kappa, qmax, beliefs, quadrature_points, mode):
                 qs = np.flatnonzero(valid[:, action])
                 if not len(qs):
                     continue
-                for dq, prob in _scalar_dq_outcomes(x, action, effective_theta, nodes, weights):
-                    if prob == 0.0:
+                for dq, prob in _nonactive_dq_outcomes(
+                    x, action, effective_theta, beliefs, nodes, weights, regime_mode=regime_mode
+                ):
+                    if not np.any(prob > 0.0):
                         continue
-                    scaled = pred_coo.data * prob
+                    scaled = pred_coo.data * prob[pred_coo.row]
                     for qi in qs:
                         qj = qi + dq
                         if not 0 <= qj < nq:
@@ -321,12 +362,15 @@ def solve_control(
     *,
     belief_grid="chebyshev",
     turnpike_tol=None,
+    regime_mode="symmetric",
 ):
     """Solve the declared finite-horizon approximate Bellman problem.
 
     q_values[n,q+qmax,x+1,bindex,a] uses periods remaining n; invalid actions
     and the unused q_values[0] are -inf. Full mode always uses beliefs [0,1],
     interpreted as observed current regimes, with exact next-regime averaging.
+    When mode='voi1', computes exact 1-step active value-of-information backup
+    over the fast noinfo continuation value function.
     When turnpike_tol is set (e.g. 1e-5), backward induction stops once
     span(V_n - V_{n-1}) <= turnpike_tol and optimal actions match, storing only
     the non-stationary terminal horizons plus the stationary average-reward gain.
@@ -335,6 +379,8 @@ def solve_control(
         raise ValueError(f"Unknown control mode {mode!r}; expected one of {sorted(MODES)}")
     if belief_grid not in BELIEF_GRIDS:
         raise ValueError(f"Unknown belief grid {belief_grid!r}; expected one of {sorted(BELIEF_GRIDS)}")
+    if regime_mode not in REGIME_MODES:
+        raise ValueError(f"Unknown regime_mode {regime_mode!r}; expected one of {sorted(REGIME_MODES)}")
     if not (np.isfinite(theta) and 0 <= theta < 1):
         raise ValueError("theta must lie in [0,1)")
     if not (np.isfinite(kappa) and 0 <= kappa <= 1):
@@ -350,36 +396,64 @@ def solve_control(
     started = time.perf_counter()
     effective_grid = "uniform" if mode == "full" else belief_grid
     beliefs = make_belief_grid(belief_points, grid=effective_grid, mode=mode)
-    shape = (horizon + 1, 2 * qmax + 1, 3, len(beliefs))
-    values = np.empty(shape, dtype=np.float64)
-    q_values = np.full((*shape, 11), -np.inf, dtype=np.float64)
-    values[0] = -(H + CT) * np.abs(np.arange(-qmax, qmax + 1))[:, None, None]
-    transition, rewards, metadata = _build_operator(theta, kappa, qmax, beliefs, quadrature_points, mode)
-    turnpike_horizon = None
-    turnpike_gain = 0.0
-    prev_chosen = None
-    stored_horizon = int(horizon)
-    for remaining in range(1, horizon + 1):
-        q_values[remaining] = _bellman_step(transition, rewards, values[remaining - 1])
-        chosen = stable_argmax(q_values[remaining])
-        values[remaining] = np.take_along_axis(q_values[remaining], chosen[..., None], -1)[..., 0]
-        if turnpike_tol is not None and remaining >= 2:
-            delta = values[remaining] - values[remaining - 1]
-            span = float(np.max(delta) - np.min(delta))
-            if span <= turnpike_tol and np.array_equal(chosen, prev_chosen):
-                turnpike_horizon = int(remaining)
-                turnpike_gain = 0.5 * float(np.max(delta) + np.min(delta))
-                stored_horizon = turnpike_horizon
-                values = np.ascontiguousarray(values[: stored_horizon + 1])
-                q_values = np.ascontiguousarray(q_values[: stored_horizon + 1])
-                break
-        prev_chosen = chosen
+    if mode == "voi1":
+        noinfo_sol = solve_control(
+            theta, kappa, horizon, qmax, belief_points, quadrature_points, "noinfo",
+            belief_grid=effective_grid, turnpike_tol=turnpike_tol, regime_mode=regime_mode,
+        )
+        transition, rewards, metadata = _build_operator(
+            theta, kappa, qmax, beliefs, quadrature_points, "active", regime_mode=regime_mode,
+        )
+        if noinfo_sol.turnpike_horizon is not None and noinfo_sol.stored_horizon < horizon:
+            stored_horizon = min(int(horizon), noinfo_sol.stored_horizon + 1)
+            turnpike_horizon = stored_horizon
+            turnpike_gain = float(noinfo_sol.turnpike_gain)
+        else:
+            stored_horizon = int(horizon)
+            turnpike_horizon = None
+            turnpike_gain = 0.0
+        shape = (stored_horizon + 1, 2 * qmax + 1, 3, len(beliefs))
+        values = np.empty(shape, dtype=np.float64)
+        q_values = np.full((*shape, 11), -np.inf, dtype=np.float64)
+        values[0] = noinfo_sol.values[0]
+        for remaining in range(1, stored_horizon + 1):
+            q_values[remaining] = _bellman_step(transition, rewards, noinfo_sol.value_at(remaining - 1))
+            chosen = stable_argmax(q_values[remaining])
+            values[remaining] = np.take_along_axis(q_values[remaining], chosen[..., None], -1)[..., 0]
+    else:
+        shape = (horizon + 1, 2 * qmax + 1, 3, len(beliefs))
+        values = np.empty(shape, dtype=np.float64)
+        q_values = np.full((*shape, 11), -np.inf, dtype=np.float64)
+        values[0] = -(H + CT) * np.abs(np.arange(-qmax, qmax + 1))[:, None, None]
+        transition, rewards, metadata = _build_operator(
+            theta, kappa, qmax, beliefs, quadrature_points, mode, regime_mode=regime_mode,
+        )
+        turnpike_horizon = None
+        turnpike_gain = 0.0
+        prev_chosen = None
+        stored_horizon = int(horizon)
+        for remaining in range(1, horizon + 1):
+            q_values[remaining] = _bellman_step(transition, rewards, values[remaining - 1])
+            chosen = stable_argmax(q_values[remaining])
+            values[remaining] = np.take_along_axis(q_values[remaining], chosen[..., None], -1)[..., 0]
+            if turnpike_tol is not None and remaining >= 2:
+                delta = values[remaining] - values[remaining - 1]
+                span = float(np.max(delta) - np.min(delta))
+                if span <= turnpike_tol and np.array_equal(chosen, prev_chosen):
+                    turnpike_horizon = int(remaining)
+                    turnpike_gain = 0.5 * float(np.max(delta) + np.min(delta))
+                    stored_horizon = turnpike_horizon
+                    values = np.ascontiguousarray(values[: stored_horizon + 1])
+                    q_values = np.ascontiguousarray(q_values[: stored_horizon + 1])
+                    break
+            prev_chosen = chosen
     grid_desc = "Chebyshev-Lobatto" if effective_grid == "chebyshev" else "uniform"
     metadata.update({
         "solve_seconds": time.perf_counter() - started,
         "table_storage_bytes": int(values.nbytes + q_values.nbytes + beliefs.nbytes),
         "approximation": f"Gauss-Hermite continuation integration; {grid_desc} linear belief interpolation",
         "belief_grid": effective_grid,
+        "regime_mode": regime_mode,
         "reward_integration": "analytic expected marked-wealth increment",
         "tie_breaking": numerical_contract(),
         "requested_belief_points": int(belief_points),
@@ -396,6 +470,7 @@ def solve_control(
         belief_grid=effective_grid,
         turnpike_horizon=turnpike_horizon,
         turnpike_gain=float(turnpike_gain),
+        regime_mode=regime_mode,
     )
 
 
@@ -405,8 +480,10 @@ def feedback_suppressed_q(solution, remaining):
         raise ValueError("The fixed continuation must come from an active solution")
     if not isinstance(remaining, (int, np.integer)) or not 1 <= remaining <= solution.horizon:
         raise ValueError("remaining must identify a positive solved horizon")
-    transition, rewards, _ = _build_operator(solution.theta, solution.kappa, solution.qmax,
-                                             solution.beliefs, solution.quadrature_points, "noinfo")
+    transition, rewards, _ = _build_operator(
+        solution.theta, solution.kappa, solution.qmax, solution.beliefs,
+        solution.quadrature_points, "noinfo", regime_mode=solution.regime_mode,
+    )
     return _bellman_step(transition, rewards, solution.value_at(remaining - 1))
 
 
@@ -425,6 +502,7 @@ def _specification(solution):
         'quadrature_points': solution.quadrature_points,
         'belief_grid': 'uniform' if solution.mode == 'full' else solution.belief_grid,
         'turnpike_tol': solution.metadata.get('turnpike_tol'),
+        'regime_mode': solution.regime_mode,
     }
     return spec
 
@@ -432,7 +510,7 @@ def _specification(solution):
 def _checked_mask(specification):
     required = {
         'theta', 'kappa', 'horizon', 'qmax', 'mode',
-        'belief_points', 'quadrature_points', 'belief_grid', 'turnpike_tol',
+        'belief_points', 'quadrature_points', 'belief_grid', 'turnpike_tol', 'regime_mode',
     }
     if set(specification) != required:
         raise CacheIntegrityError('Unexpected control specification fields')
@@ -440,6 +518,8 @@ def _checked_mask(specification):
         raise CacheIntegrityError('Unknown control mode')
     if specification['belief_grid'] not in BELIEF_GRIDS:
         raise CacheIntegrityError('Unknown belief grid')
+    if specification['regime_mode'] not in REGIME_MODES:
+        raise CacheIntegrityError('Unknown regime_mode')
     if specification['mode'] == 'full' and specification['belief_grid'] != 'uniform':
         raise CacheIntegrityError('Full mode requires uniform 2-point endpoints')
     turnpike_tol = specification['turnpike_tol']

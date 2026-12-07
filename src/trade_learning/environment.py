@@ -10,7 +10,10 @@ from dataclasses import dataclass, fields
 import numpy as np
 from scipy.special import ndtri
 
-from .model import K, ACTIONS, H, DEPTH, CP, CT, LAMBDA, MU, SIGMA, admissible, fill_probability
+from .model import (
+    K, ACTIONS, H, DEPTH, CP, CT, LAMBDA, MU, SIGMA,
+    REGIME_MODES, admissible, fill_probability, regime_rho,
+)
 
 
 def _frozen_array(value, dtype=None):
@@ -30,10 +33,13 @@ class ExogenousBatch:
     theta: float
     kappa: float
     variant: str = "nominal"
+    regime_mode: str = "symmetric"
 
     def __post_init__(self):
         if self.variant not in ("nominal", "state_dependence", "fixed_duration"):
             raise ValueError("unknown environment variant")
+        if self.regime_mode not in REGIME_MODES:
+            raise ValueError("unknown regime_mode")
         if not (0 <= self.theta < 1) or not (0 <= self.kappa <= 1):
             raise ValueError("invalid environment parameters")
         if self.variant == "state_dependence" and self.theta * 1.25 >= 1:
@@ -63,7 +69,7 @@ class ExogenousBatch:
         return self.z.shape[1]
 
 
-def generate_exogenous(episodes, horizon, theta, kappa, seed, variant="nominal"):
+def generate_exogenous(episodes, horizon, theta, kappa, seed, variant="nominal", *, regime_mode="symmetric"):
     """Generate evaluator tapes using separate deterministic component streams.
 
     The same tapes can be reused across policies for paired evaluation. Initial
@@ -78,6 +84,8 @@ def generate_exogenous(episodes, horizon, theta, kappa, seed, variant="nominal")
         raise ValueError("invalid environment parameters")
     if variant not in ("nominal", "state_dependence", "fixed_duration"):
         raise ValueError("unknown environment variant")
+    if regime_mode not in REGIME_MODES:
+        raise ValueError("unknown regime_mode")
     root = np.random.SeedSequence(seed)
     rx, rh, rz, rb, ra, rd = (np.random.default_rng(s) for s in root.spawn(6))
     x = np.zeros((episodes, horizon + 1), dtype=np.int8)
@@ -98,13 +106,14 @@ def generate_exogenous(episodes, horizon, theta, kappa, seed, variant="nominal")
     return ExogenousBatch(x=x, h=hidden, z=rz.standard_normal((episodes, horizon)),
                           u_bid=rb.standard_normal((episodes, horizon)),
                           u_ask=ra.standard_normal((episodes, horizon)),
-                          theta=float(theta), kappa=float(kappa), variant=variant)
+                          theta=float(theta), kappa=float(kappa), variant=variant,
+                          regime_mode=regime_mode)
 
 
 def potential_fills(tapes: ExogenousBatch):
     """Evaluator-only counterfactual array (episode,period,side,depth)."""
     x = tapes.x[:, :-1]
-    rho = tapes.h * tapes.theta
+    rho = regime_rho(tapes.h, tapes.theta, tapes.regime_mode)
     if tapes.variant == "state_dependence":
         rho = rho * (1 + .25 * x)
     residual_scale = np.sqrt(1 - rho**2)
@@ -195,7 +204,7 @@ class BatchedEnvironment:
         t = self._t
         x = self._tapes.x[:, t]
         z = self._tapes.z[:, t]
-        rho = self._tapes.h[:, t] * self._tapes.theta
+        rho = regime_rho(self._tapes.h[:, t], self._tapes.theta, self._tapes.regime_mode)
         if self._tapes.variant == "state_dependence":
             rho = rho * (1 + .25 * x)
         residual = np.sqrt(1 - rho**2)
@@ -334,7 +343,8 @@ class PilotData:
     to_dict = as_dict
 
 
-def generate_uniform_pilot(*, episodes=100, horizon=300, theta, kappa, seed, policy_seed, qmax=5):
+def generate_uniform_pilot(*, episodes=100, horizon=300, theta, kappa, seed, policy_seed, qmax=5,
+                           regime_mode="symmetric"):
     """Generate the prescribed nominal pilot without returning any evaluator data.
 
     Every decision is uniform over currently safe action IDs. Its exact
@@ -342,7 +352,8 @@ def generate_uniform_pilot(*, episodes=100, horizon=300, theta, kappa, seed, pol
     state and the regime prior. Explicit independent policy randomisation is
     separate from the spawned exogenous component streams.
     """
-    tapes = generate_exogenous(episodes, horizon, theta, kappa, seed, variant="nominal")
+    tapes = generate_exogenous(episodes, horizon, theta, kappa, seed, variant="nominal",
+                               regime_mode=regime_mode)
     env = BatchedEnvironment(tapes, qmax=qmax)
     rng = np.random.default_rng(policy_seed)
     data = {name: np.empty((episodes, horizon + 1), dtype=dtype)

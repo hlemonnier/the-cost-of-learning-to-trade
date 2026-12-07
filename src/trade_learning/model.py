@@ -17,6 +17,31 @@ CT = .002
 LAMBDA = .002
 MU = .03
 SIGMA = .30
+REGIME_MODES = frozenset(("symmetric", "benign_toxic"))
+
+
+def regime_rho(hidden_sign, theta, regime_mode="symmetric"):
+    """Map latent regime sign H in {-1, +1} to adverse-selection correlation rho.
+
+    - 'symmetric': H=-1 -> -theta (favorable mean-reversion), H=+1 -> +theta (toxic).
+    - 'benign_toxic': H=-1 -> 0 (uninformed/benign flow), H=+1 -> +theta (toxic).
+    """
+    if regime_mode not in REGIME_MODES:
+        raise ValueError(f"Unknown regime_mode {regime_mode!r}; expected one of {sorted(REGIME_MODES)}")
+    sign = np.asarray(hidden_sign, dtype=float)
+    if regime_mode == "symmetric":
+        return sign * theta
+    return np.where(sign > 0, 1.0, 0.0) * theta
+
+
+def regime_mean_rho(belief, theta, regime_mode="symmetric"):
+    """Expected correlation E[rho | P(H=+1)=belief] under the declared regime mode."""
+    if regime_mode not in REGIME_MODES:
+        raise ValueError(f"Unknown regime_mode {regime_mode!r}; expected one of {sorted(REGIME_MODES)}")
+    b = np.asarray(belief, dtype=float)
+    if regime_mode == "symmetric":
+        return (2.0 * b - 1.0) * theta
+    return b * theta
 
 
 def admissible(q, qmax=5):
