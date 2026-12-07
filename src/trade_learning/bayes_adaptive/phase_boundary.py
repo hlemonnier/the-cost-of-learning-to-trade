@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -438,74 +439,103 @@ def default_phase_boundary_cases(smoke: bool = False) -> list[RegimeCase]:
     ]
 
 
+def _solve_phase_case(
+    args: tuple[RegimeCase, int, int, int, int, int, str, int],
+) -> dict:
+    """Solve one regime case (top-level function for ProcessPoolExecutor)."""
+    (
+        case,
+        weight_points,
+        belief_points,
+        quadrature_points,
+        known_belief_points,
+        known_quadrature_points,
+        belief_geometry,
+        qmax,
+    ) = args
+    spec = JointSolverSpec(
+        thetas=case.thetas,
+        kappas=case.kappas,
+        horizon=case.horizon,
+        qmax=qmax,
+        weight_points=weight_points,
+        belief_points=belief_points,
+        quadrature_points=quadrature_points,
+        known_belief_points=known_belief_points,
+        known_quadrature_points=known_quadrature_points,
+        belief_geometry=belief_geometry,
+        regime_mode=case.regime_mode,
+    )
+    res = solve_bayes_adaptive(spec, retain_q=False, eval_policies=True, turnpike_compress=True)
+    cold = res.cold_start_summary()
+    return {
+        "name": case.name,
+        "sweep_group": case.sweep_group,
+        "regime_mode": case.regime_mode,
+        "theta_0": case.thetas[0],
+        "theta_1": case.thetas[1],
+        "kappa_0": case.kappas[0],
+        "kappa_1": case.kappas[1],
+        "horizon": case.horizon,
+        "grid": f"{weight_points}x{belief_points}x{belief_points}",
+        "gh_nodes": quadrature_points,
+        "U0": cold["U0"],
+        "U1": cold["U1"],
+        "U2": cold["U2"],
+        "U3": cold["U3"],
+        "V_BA": cold["V_BA"],
+        "V_FM_eval": cold["V_FM_eval"],
+        "V_WQ_eval": cold["V_WQ_eval"],
+        "V_NF_eval": cold["V_NF_eval"],
+        "BA_minus_WQ": cold["BA_minus_WQ"],
+        "BA_minus_FM": cold["BA_minus_FM"],
+        "FM_minus_WQ": cold["FM_minus_WQ"],
+        "BA_minus_NF": cold["BA_minus_NF"],
+        "U0_minus_BA": cold["U0_minus_BA"],
+        "U0_minus_WQ": cold["U0_minus_WQ"],
+        "pct_uncertainty_recovered": cold["pct_uncertainty_recovered"],
+        "active_learning_share": cold["active_learning_share"],
+        "turnpike_bayes": res.metadata["turnpike_horizons"]["bayes"],
+        "turnpike_no_feedback": res.metadata["turnpike_horizons"]["no_feedback"],
+        "policy_bytes_int8_bayes": res.metadata["policy_bytes_int8"]["bayes"],
+        "dense_q_bytes_f64_bayes": res.metadata["dense_q_bytes_f64"]["bayes"],
+        "compression_ratio_bayes": res.metadata["compression_ratios"]["bayes"],
+        "solve_seconds": res.metadata["solve_seconds"],
+    }
+
+
 def run_phase_boundary(
     cases: list[RegimeCase] | None = None,
     *,
-    weight_points: int = 17,
-    belief_points: int = 33,
+    weight_points: int = 13,
+    belief_points: int = 25,
     quadrature_points: int = 19,
     known_belief_points: int = 161,
     known_quadrature_points: int = 61,
     belief_geometry: str = "endpoint_sine",
     qmax: int = 2,
     smoke: bool = False,
+    workers: int = 1,
 ) -> list[dict]:
     """Run exact zero-variance DP evaluation across all phase-boundary regimes."""
     selected = cases if cases is not None else default_phase_boundary_cases(smoke=smoke)
-    rows: list[dict] = []
-    for case in selected:
-        spec = JointSolverSpec(
-            thetas=case.thetas,
-            kappas=case.kappas,
-            horizon=case.horizon,
-            qmax=qmax,
-            weight_points=weight_points,
-            belief_points=belief_points,
-            quadrature_points=quadrature_points,
-            known_belief_points=known_belief_points,
-            known_quadrature_points=known_quadrature_points,
-            belief_geometry=belief_geometry,
-            regime_mode=case.regime_mode,
+    jobs = [
+        (
+            case,
+            weight_points,
+            belief_points,
+            quadrature_points,
+            known_belief_points,
+            known_quadrature_points,
+            belief_geometry,
+            qmax,
         )
-        res = solve_bayes_adaptive(spec, retain_q=False, eval_policies=True, turnpike_compress=True)
-        cold = res.cold_start_summary()
-        rows.append(
-            {
-                "name": case.name,
-                "sweep_group": case.sweep_group,
-                "regime_mode": case.regime_mode,
-                "theta_0": case.thetas[0],
-                "theta_1": case.thetas[1],
-                "kappa_0": case.kappas[0],
-                "kappa_1": case.kappas[1],
-                "horizon": case.horizon,
-                "grid": f"{weight_points}x{belief_points}x{belief_points}",
-                "gh_nodes": quadrature_points,
-                "U0": cold["U0"],
-                "U1": cold["U1"],
-                "U2": cold["U2"],
-                "U3": cold["U3"],
-                "V_BA": cold["V_BA"],
-                "V_FM_eval": cold["V_FM_eval"],
-                "V_WQ_eval": cold["V_WQ_eval"],
-                "V_NF_eval": cold["V_NF_eval"],
-                "BA_minus_WQ": cold["BA_minus_WQ"],
-                "BA_minus_FM": cold["BA_minus_FM"],
-                "FM_minus_WQ": cold["FM_minus_WQ"],
-                "BA_minus_NF": cold["BA_minus_NF"],
-                "U0_minus_BA": cold["U0_minus_BA"],
-                "U0_minus_WQ": cold["U0_minus_WQ"],
-                "pct_uncertainty_recovered": cold["pct_uncertainty_recovered"],
-                "active_learning_share": cold["active_learning_share"],
-                "turnpike_bayes": res.metadata["turnpike_horizons"]["bayes"],
-                "turnpike_no_feedback": res.metadata["turnpike_horizons"]["no_feedback"],
-                "policy_bytes_int8_bayes": res.metadata["policy_bytes_int8"]["bayes"],
-                "dense_q_bytes_f64_bayes": res.metadata["dense_q_bytes_f64"]["bayes"],
-                "compression_ratio_bayes": res.metadata["compression_ratios"]["bayes"],
-                "solve_seconds": res.metadata["solve_seconds"],
-            }
-        )
-    return rows
+        for case in selected
+    ]
+    if workers > 1 and len(jobs) > 1:
+        with ProcessPoolExecutor(max_workers=min(workers, len(jobs))) as pool:
+            return list(pool.map(_solve_phase_case, jobs))
+    return [_solve_phase_case(job) for job in jobs]
 
 
 def reconcile_baseline(
@@ -617,14 +647,15 @@ def main() -> None:
         action="store_true",
         help="Run a fast coarse 3-regime smoke sweep instead of the full study",
     )
-    parser.add_argument("--sweep-weights", type=int, default=17)
-    parser.add_argument("--sweep-beliefs", type=int, default=33)
+    parser.add_argument("--sweep-weights", type=int, default=13)
+    parser.add_argument("--sweep-beliefs", type=int, default=25)
     parser.add_argument("--sweep-gh", type=int, default=19)
-    parser.add_argument("--baseline-weights", type=int, default=25)
-    parser.add_argument("--baseline-beliefs", type=int, default=49)
+    parser.add_argument("--baseline-weights", type=int, default=17)
+    parser.add_argument("--baseline-beliefs", type=int, default=33)
     parser.add_argument("--baseline-gh", type=int, default=25)
     parser.add_argument("--mc-replicates", type=int, default=30)
     parser.add_argument("--mc-episodes", type=int, default=500)
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
 
     out = args.out
@@ -638,6 +669,7 @@ def main() -> None:
             known_belief_points=81,
             known_quadrature_points=31,
             smoke=True,
+            workers=args.workers,
         )
         recon = reconcile_baseline(
             weight_points=9,
@@ -654,6 +686,7 @@ def main() -> None:
             belief_points=args.sweep_beliefs,
             quadrature_points=args.sweep_gh,
             smoke=False,
+            workers=args.workers,
         )
         recon = reconcile_baseline(
             weight_points=args.baseline_weights,
