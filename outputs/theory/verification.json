@@ -150,14 +150,14 @@
     "tail_likelihood_and_invalid_assumptions": true
   },
   "numpy": "2.5.3",
-  "python": "3.12.14",
-  "runtime_seconds": 0.38453708300949074,
+  "python": "3.12.11",
+  "runtime_seconds": 0.3963061668910086,
   "scope": "Independent stationary-reduction and exact-likelihood evidence; not final policy evaluation",
   "seed": 2026092403,
   "sha256": {
-    "BENCHMARK.md": "50d4b5e4504613946f08bfe73128cb3f6db9215d196363c9ed22aefd395ac767",
-    "src/trade_learning/theory.py": "6d66ad7c6805fef49c927f7d0628a475d4e215a71327fef882b490e682daa3a4",
-    "verification/verify_theory.py": "cc43c0aadba8799c07fbbefb615548fc8f0a1c63341dbbe8aa9725fbcb3f8402"
+    "docs/model_spec.md": "5bc432bd1c9efeb97e70697f6e46b4769c21889dbbe8a9d38cd0a5155a84f329",
+    "src/trade_learning/theory.py": "ea9f83ab12221d4168ae424ea7a13f6afab612eb1504c2955f8c04feed021ce3",
+    "verification/verify_theory.py": "20f6cd701ef5ac6d5f6423821e3ed12fd2da279e3ce3a96ae06d89c124e64cce"
   },
   "status": "passed"
 }
