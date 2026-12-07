@@ -371,8 +371,8 @@ def build_replay_index(tape: DayTape, decision_interval_ms: int = 1_000) -> Repl
 def round_price_to_tick(price: float, tick_size: float, side: int) -> float:
     """Round bid DOWN and ask UP to the nearest valid exchange tick."""
     scaled = price / tick_size
-    ticks = np.floor(scaled + 1e-9) if side > 0 else np.ceil(scaled - 1e-9)
-    return float(round(max(1.0, ticks) * tick_size, 8))
+    ticks = math.floor(scaled + 1e-9) if side > 0 else math.ceil(scaled - 1e-9)
+    return round(max(1.0, float(ticks)) * tick_size, 8)
 
 
 @dataclass(frozen=True)
@@ -449,10 +449,10 @@ def _check_resting_fills(
     order: _RestingOrder,
     t_start_idx: int,
     t_end_idx: int,
-    trade_ts: np.ndarray,
-    trade_px: np.ndarray,
-    trade_qty: np.ndarray,
-    trade_side: np.ndarray,
+    trade_ts: list[int],
+    trade_px: list[float],
+    trade_qty: list[float],
+    trade_side: list[int],
 ) -> tuple[bool, int]:
     """Scan millisecond trades in ``[t_start_idx, t_end_idx)`` for an order fill.
 
@@ -462,26 +462,33 @@ def _check_resting_fills(
     side = order.side
     px = order.price
     strict = order.require_strict_through
-    # Bid (+1) is filled by seller-aggressor (-1); Ask (-1) by buyer-aggressor (+1)
     opp_side = -side
-    for j in range(t_start_idx, t_end_idx):
-        if trade_side[j] != opp_side:
-            continue
-        tp = float(trade_px[j])
-        if side > 0:
-            if tp < px - 1e-12:
-                return True, int(trade_ts[j])
-            if not strict and tp <= px + 1e-12:
-                order.queue_ahead -= float(trade_qty[j])
+    if side > 0:
+        px_lo = px - 1e-12
+        px_hi = px + 1e-12
+        for j in range(t_start_idx, t_end_idx):
+            if trade_side[j] != opp_side:
+                continue
+            tp = trade_px[j]
+            if tp < px_lo:
+                return True, trade_ts[j]
+            if not strict and tp <= px_hi:
+                order.queue_ahead -= trade_qty[j]
                 if order.queue_ahead <= 0.0:
-                    return True, int(trade_ts[j])
-        else:
-            if tp > px + 1e-12:
-                return True, int(trade_ts[j])
-            if not strict and tp >= px - 1e-12:
-                order.queue_ahead -= float(trade_qty[j])
+                    return True, trade_ts[j]
+    else:
+        px_hi = px + 1e-12
+        px_lo = px - 1e-12
+        for j in range(t_start_idx, t_end_idx):
+            if trade_side[j] != opp_side:
+                continue
+            tp = trade_px[j]
+            if tp > px_hi:
+                return True, trade_ts[j]
+            if not strict and tp >= px_lo:
+                order.queue_ahead -= trade_qty[j]
                 if order.queue_ahead <= 0.0:
-                    return True, int(trade_ts[j])
+                    return True, trade_ts[j]
     return False, 0
 
 
@@ -515,6 +522,10 @@ def run_replay(
     t_px = tape.trade_px
     t_qty = tape.trade_qty
     t_side = tape.trade_side
+    t_ts_l: list[int] = t_ts.tolist()
+    t_px_l: list[float] = t_px.tolist()
+    t_qty_l: list[float] = t_qty.tolist()
+    t_side_l: list[int] = t_side.tolist()
 
     act_ts = np.minimum(index.decision_ts + cfg.latency_ms, int(q_ts[-1]))
     act_q_idx = np.clip(
@@ -731,7 +742,7 @@ def run_replay(
             if active_bid is not None and min_sell_k <= active_bid.price + 1e-12:
                 if q_clips < qmax:
                     hit, fts = _check_resting_fills(
-                        active_bid, i_start, i_act, t_ts, t_px, t_qty, t_side
+                        active_bid, i_start, i_act, t_ts_l, t_px_l, t_qty_l, t_side_l
                     )
                     if hit:
                         _book_fill(
@@ -743,7 +754,7 @@ def run_replay(
             if active_ask is not None and max_buy_k >= active_ask.price - 1e-12:
                 if q_clips > -qmax:
                     hit, fts = _check_resting_fills(
-                        active_ask, i_start, i_act, t_ts, t_px, t_qty, t_side
+                        active_ask, i_start, i_act, t_ts_l, t_px_l, t_qty_l, t_side_l
                     )
                     if hit:
                         _book_fill(
@@ -856,7 +867,7 @@ def run_replay(
             if active_bid is not None and min_sell_k <= active_bid.price + 1e-12:
                 if q_clips < qmax:
                     hit, fts = _check_resting_fills(
-                        active_bid, i_act, i_end, t_ts, t_px, t_qty, t_side
+                        active_bid, i_act, i_end, t_ts_l, t_px_l, t_qty_l, t_side_l
                     )
                     if hit:
                         _book_fill(
@@ -867,7 +878,7 @@ def run_replay(
             if active_ask is not None and max_buy_k >= active_ask.price - 1e-12:
                 if q_clips > -qmax:
                     hit, fts = _check_resting_fills(
-                        active_ask, i_act, i_end, t_ts, t_px, t_qty, t_side
+                        active_ask, i_act, i_end, t_ts_l, t_px_l, t_qty_l, t_side_l
                     )
                     if hit:
                         _book_fill(

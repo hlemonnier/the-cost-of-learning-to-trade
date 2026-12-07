@@ -17,13 +17,13 @@ with zero out-of-sample lookahead:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from .replay import (
     MarketSnapshot,
-    MaturedMarkout,
     PrivateExecutionFeedback,
     ReplayIndex,
 )
@@ -376,18 +376,31 @@ class MarketCalibration:
         ewma_ret_3s: float,
     ) -> float:
         """Strictly causal short-horizon drift prediction in bps."""
-        raw = np.array(
-            [
-                l1_imbalance,
-                float(np.clip(microprice_skew_bps, -5.0, 5.0)),
-                ewma_ofi_5s,
-                float(np.clip(ewma_ret_3s, -10.0, 10.0)),
-            ],
-            dtype=np.float64,
+        ms = microprice_skew_bps
+        if ms > 5.0:
+            ms = 5.0
+        elif ms < -5.0:
+            ms = -5.0
+        er = ewma_ret_3s
+        if er > 10.0:
+            er = 10.0
+        elif er < -10.0:
+            er = -10.0
+        xm = self.alpha_x_mean
+        xs = self.alpha_x_std
+        b = self.alpha_beta
+        pred = (
+            ((l1_imbalance - float(xm[0])) / float(xs[0])) * float(b[0])
+            + ((ms - float(xm[1])) / float(xs[1])) * float(b[1])
+            + ((ewma_ofi_5s - float(xm[2])) / float(xs[2])) * float(b[2])
+            + ((er - float(xm[3])) / float(xs[3])) * float(b[3])
         )
-        z = (raw - self.alpha_x_mean) / self.alpha_x_std
-        pred = float(np.dot(self.alpha_beta, z))
-        return float(np.clip(pred, -self.alpha_cap_bps, self.alpha_cap_bps))
+        cap = self.alpha_cap_bps
+        if pred > cap:
+            return cap
+        if pred < -cap:
+            return -cap
+        return pred
 
 
 def calibrate_on_training_days(
@@ -627,11 +640,6 @@ def calibrate_on_training_days(
     )
 
 
-def _lse_1d(v: np.ndarray) -> float:
-    m = float(np.max(v))
-    return m + float(np.log(np.sum(np.exp(v - m))))
-
-
 class OnlineToxicityFilter:
     """Strictly causal online Bayesian HMM filter (public-only or public+private).
 
@@ -650,17 +658,52 @@ class OnlineToxicityFilter:
         self.dt_s = float(dt_s)
         self.use_private_feedback = bool(use_private_feedback)
         self._trans = params.trans
-        self._inv_emit_var = 1.0 / params.emit_var
-        self._log_det_emit = np.sum(np.log(2.0 * np.pi * params.emit_var), axis=1)
-        self._mk1_var = params.regime_private_mk1s_std_bps**2
-        self._log_det_mk1 = np.log(2.0 * np.pi * self._mk1_var)
-        self._alpha_10s = 1.0 - float(np.exp(-np.log(2.0) / (10.0 / self.dt_s)))
-        self._alpha_5s = 1.0 - float(np.exp(-np.log(2.0) / (5.0 / self.dt_s)))
-        self._alpha_3s = 1.0 - float(np.exp(-np.log(2.0) / (3.0 / self.dt_s)))
+        self._t00, self._t01, self._t02 = (
+            float(params.trans[0, 0]),
+            float(params.trans[0, 1]),
+            float(params.trans[0, 2]),
+        )
+        self._t10, self._t11, self._t12 = (
+            float(params.trans[1, 0]),
+            float(params.trans[1, 1]),
+            float(params.trans[1, 2]),
+        )
+        self._t20, self._t21, self._t22 = (
+            float(params.trans[2, 0]),
+            float(params.trans[2, 1]),
+            float(params.trans[2, 2]),
+        )
+        self._om = tuple(float(v) for v in params.obs_mean)
+        self._os = tuple(float(v) for v in params.obs_std)
+        self._em = tuple(tuple(float(v) for v in params.emit_mean[s]) for s in range(3))
+        self._iv = tuple(
+            tuple(1.0 / float(v) for v in params.emit_var[s]) for s in range(3)
+        )
+        self._ld = tuple(
+            float(np.sum(np.log(2.0 * np.pi * params.emit_var[s]))) for s in range(3)
+        )
+        self._r_sig = tuple(float(v) for v in params.regime_sigma_bps)
+        self._r_a = tuple(float(v) for v in params.regime_A_per_s)
+        self._r_k = tuple(float(v) for v in params.regime_kappa_per_bps)
+        self._r_as = tuple(float(v) for v in params.regime_adverse_selection_bps)
+        self._mk1_m = tuple(float(v) for v in params.regime_private_mk1s_mean_bps)
+        self._mk1_iv = tuple(
+            1.0 / float(v * v) for v in params.regime_private_mk1s_std_bps
+        )
+        self._mk1_ld = tuple(
+            math.log(2.0 * math.pi * float(v * v))
+            for v in params.regime_private_mk1s_std_bps
+        )
+        self._alpha_10s = 1.0 - math.exp(-math.log(2.0) / (10.0 / self.dt_s))
+        self._alpha_5s = 1.0 - math.exp(-math.log(2.0) / (5.0 / self.dt_s))
+        self._alpha_3s = 1.0 - math.exp(-math.log(2.0) / (3.0 / self.dt_s))
         self.reset()
 
     def reset(self) -> None:
-        self.belief = self.params.pi.copy()
+        self._b0 = float(self.params.pi[0])
+        self._b1 = float(self.params.pi[1])
+        self._b2 = float(self.params.pi[2])
+        self.belief = np.array([self._b0, self._b1, self._b2], dtype=np.float64)
         self.log_belief = np.log(np.clip(self.belief, 1e-12, 1.0))
         self._initialized = False
         self.ewma_var_10s = float(self.params.regime_sigma_bps[1] ** 2) * self.dt_s
@@ -700,29 +743,66 @@ class OnlineToxicityFilter:
                 a5 * snapshot.public_1s_impact_bps + (1.0 - a5) * self.ewma_impact_5s
             )
 
-        sigma_10s = float(np.sqrt(max(self.ewma_var_10s, 1e-6) / self.dt_s))
-        raw_obs = np.array(
-            [
-                np.log(sigma_10s + 0.05),
-                abs(self.ewma_ofi_5s),
-                np.log(self.ewma_sweep_5s + 0.05),
-                float(np.clip(self.ewma_impact_5s, -5.0, 15.0)),
-            ],
-            dtype=np.float64,
-        )
+        sigma_10s = math.sqrt(max(self.ewma_var_10s, 1e-6) / self.dt_s)
+        imp = self.ewma_impact_5s
+        if imp > 15.0:
+            imp = 15.0
+        elif imp < -5.0:
+            imp = -5.0
+        om = self._om
+        os_ = self._os
+        z0 = (math.log(sigma_10s + 0.05) - om[0]) / os_[0]
+        z1 = (abs(self.ewma_ofi_5s) - om[1]) / os_[1]
+        z2 = (math.log(self.ewma_sweep_5s + 0.05) - om[2]) / os_[2]
+        z3 = (imp - om[3]) / os_[3]
+        if z0 > 6.0:
+            z0 = 6.0
+        elif z0 < -6.0:
+            z0 = -6.0
+        if z1 > 6.0:
+            z1 = 6.0
+        elif z1 < -6.0:
+            z1 = -6.0
+        if z2 > 6.0:
+            z2 = 6.0
+        elif z2 < -6.0:
+            z2 = -6.0
+        if z3 > 6.0:
+            z3 = 6.0
+        elif z3 < -6.0:
+            z3 = -6.0
+
+        # 1. Exact 3-state HMM prediction step
+        b0, b1, b2 = self._b0, self._b1, self._b2
+        pr0 = max(b0 * self._t00 + b1 * self._t10 + b2 * self._t20, 1e-15)
+        pr1 = max(b0 * self._t01 + b1 * self._t11 + b2 * self._t21, 1e-15)
+        pr2 = max(b0 * self._t02 + b1 * self._t12 + b2 * self._t22, 1e-15)
+
+        # 2. Public emission log-likelihood (tempered for 1s EWMA autocorrelation)
         p = self.params
-        z_obs = np.clip((raw_obs - p.obs_mean) / p.obs_std, -6.0, 6.0)
-
-        # 1. Exact HMM prediction step in probability space + safe log floor
-        pred = np.clip(self.belief @ self._trans, 1e-15, 1.0)
-        log_pred = np.log(pred)
-
-        # 2. Public emission log-likelihood (tempered for 1s EWMA serial correlation)
-        diff = z_obs[None, :] - p.emit_mean
-        ll_pub = -0.5 * (
-            self._log_det_emit + np.sum((diff * diff) * self._inv_emit_var, axis=1)
+        w_pub = p.public_obs_weight
+        em, iv, ld = self._em, self._iv, self._ld
+        lp0 = math.log(pr0) - 0.5 * w_pub * (
+            ld[0]
+            + (z0 - em[0][0]) ** 2 * iv[0][0]
+            + (z1 - em[0][1]) ** 2 * iv[0][1]
+            + (z2 - em[0][2]) ** 2 * iv[0][2]
+            + (z3 - em[0][3]) ** 2 * iv[0][3]
         )
-        log_post = log_pred + p.public_obs_weight * ll_pub
+        lp1 = math.log(pr1) - 0.5 * w_pub * (
+            ld[1]
+            + (z0 - em[1][0]) ** 2 * iv[1][0]
+            + (z1 - em[1][1]) ** 2 * iv[1][1]
+            + (z2 - em[1][2]) ** 2 * iv[1][2]
+            + (z3 - em[1][3]) ** 2 * iv[1][3]
+        )
+        lp2 = math.log(pr2) - 0.5 * w_pub * (
+            ld[2]
+            + (z0 - em[2][0]) ** 2 * iv[2][0]
+            + (z1 - em[2][1]) ** 2 * iv[2][1]
+            + (z2 - em[2][2]) ** 2 * iv[2][2]
+            + (z3 - em[2][3]) ** 2 * iv[2][3]
+        )
 
         # 3. Private execution feedback update (ONLY for M2!)
         if feedback.submitted_bid or feedback.submitted_ask:
@@ -731,69 +811,105 @@ class OnlineToxicityFilter:
             self.steps_since_quote += 1
 
         if self.use_private_feedback:
-            ll_priv = np.zeros(p.n_states, dtype=np.float64)
-            # (a) Selected fill / non-fill likelihood at our actual submitted depth
+            ra, rk = self._r_a, self._r_k
+            w_fill = p.private_fill_weight
+            dt_s = self.dt_s
             for submitted, filled, depth in (
                 (feedback.submitted_bid, feedback.filled_bid, feedback.bid_depth_bps),
                 (feedback.submitted_ask, feedback.filled_ask, feedback.ask_depth_bps),
             ):
                 if not submitted:
                     continue
-                lam = p.regime_A_per_s * np.exp(-p.regime_kappa_per_bps * depth)
-                prob = np.clip(1.0 - np.exp(-lam * self.dt_s), 1e-4, 1.0 - 1e-4)
-                ll_priv += p.private_fill_weight * (
-                    np.log(prob) if filled else np.log1p(-prob)
+                p0 = min(
+                    max(1.0 - math.exp(-ra[0] * math.exp(-rk[0] * depth) * dt_s), 1e-4),
+                    1.0 - 1e-4,
                 )
+                p1 = min(
+                    max(1.0 - math.exp(-ra[1] * math.exp(-rk[1] * depth) * dt_s), 1e-4),
+                    1.0 - 1e-4,
+                )
+                p2 = min(
+                    max(1.0 - math.exp(-ra[2] * math.exp(-rk[2] * depth) * dt_s), 1e-4),
+                    1.0 - 1e-4,
+                )
+                if filled:
+                    lp0 += w_fill * math.log(p0)
+                    lp1 += w_fill * math.log(p1)
+                    lp2 += w_fill * math.log(p2)
+                else:
+                    lp0 += w_fill * math.log1p(-p0)
+                    lp1 += w_fill * math.log1p(-p1)
+                    lp2 += w_fill * math.log1p(-p2)
 
-            # (b) Latency pick-off indicator (private evidence of sweep toxicity)
             any_pickoff = feedback.bid_pickoff or feedback.ask_pickoff
             self.private_pickoff_ewma = (
                 0.20 * (1.0 if any_pickoff else 0.0) + 0.80 * self.private_pickoff_ewma
             )
             if any_pickoff:
-                # Pick-off is strongly more probable in active/toxic regimes
-                ll_priv += np.array([-0.45, 0.05, 0.40], dtype=np.float64)
+                lp0 -= 0.45
+                lp1 += 0.05
+                lp2 += 0.40
 
-            # (c) Strictly causally matured own-fill 1s markout likelihood
-            for mk in feedback.matured_markouts:
-                self._incorporate_matured_markout(mk, ll_priv)
+            if feedback.matured_markouts:
+                m_m, m_iv, m_ld = self._mk1_m, self._mk1_iv, self._mk1_ld
+                w_mk_base = p.private_markout_weight
+                for mk in feedback.matured_markouts:
+                    val = mk.markout_bps
+                    if val > 20.0:
+                        val = 20.0
+                    elif val < -20.0:
+                        val = -20.0
+                    self.private_markout_ewma = (
+                        0.25 * val + 0.75 * self.private_markout_ewma
+                    )
+                    w_mk = w_mk_base * (1.5 if mk.is_latency_pickoff else 1.0)
+                    lp0 -= 0.5 * w_mk * (m_ld[0] + (val - m_m[0]) ** 2 * m_iv[0])
+                    lp1 -= 0.5 * w_mk * (m_ld[1] + (val - m_m[1]) ** 2 * m_iv[1])
+                    lp2 -= 0.5 * w_mk * (m_ld[2] + (val - m_m[2]) ** 2 * m_iv[2])
 
-            log_post = log_post + ll_priv
-
-        log_post -= _lse_1d(log_post)
-        self.log_belief = log_post
-        self.belief = np.exp(log_post)
+        m_lp = lp0 if lp0 >= lp1 and lp0 >= lp2 else (lp1 if lp1 >= lp2 else lp2)
+        e0 = math.exp(lp0 - m_lp)
+        e1 = math.exp(lp1 - m_lp)
+        e2 = math.exp(lp2 - m_lp)
+        inv_s = 1.0 / (e0 + e1 + e2)
+        self._b0 = e0 * inv_s
+        self._b1 = e1 * inv_s
+        self._b2 = e2 * inv_s
+        self.belief[0] = self._b0
+        self.belief[1] = self._b1
+        self.belief[2] = self._b2
+        lse = m_lp + math.log(e0 + e1 + e2)
+        self.log_belief[0] = lp0 - lse
+        self.log_belief[1] = lp1 - lse
+        self.log_belief[2] = lp2 - lse
         return self.belief
-
-    def _incorporate_matured_markout(
-        self, mk: MaturedMarkout, ll_priv: np.ndarray
-    ) -> None:
-        p = self.params
-        val = float(np.clip(mk.markout_bps, -20.0, 20.0))
-        self.private_markout_ewma = 0.25 * val + 0.75 * self.private_markout_ewma
-        ll = -0.5 * (
-            self._log_det_mk1
-            + ((val - p.regime_private_mk1s_mean_bps) ** 2) / self._mk1_var
-        )
-        weight = p.private_markout_weight * (1.5 if mk.is_latency_pickoff else 1.0)
-        ll_priv += weight * ll
 
     @property
     def sigma_10s_bps(self) -> float:
-        return float(np.sqrt(max(self.ewma_var_10s, 1e-6) / self.dt_s))
+        return math.sqrt(max(self.ewma_var_10s, 1e-6) / self.dt_s)
 
     @property
     def expected_sigma_bps(self) -> float:
-        return float(np.dot(self.belief, self.params.regime_sigma_bps))
+        return (
+            self._b0 * self._r_sig[0]
+            + self._b1 * self._r_sig[1]
+            + self._b2 * self._r_sig[2]
+        )
 
     @property
     def expected_kappa_per_bps(self) -> float:
-        return float(np.dot(self.belief, self.params.regime_kappa_per_bps))
+        return (
+            self._b0 * self._r_k[0] + self._b1 * self._r_k[1] + self._b2 * self._r_k[2]
+        )
 
     @property
     def expected_adverse_selection_bps(self) -> float:
-        return float(np.dot(self.belief, self.params.regime_adverse_selection_bps))
+        return (
+            self._b0 * self._r_as[0]
+            + self._b1 * self._r_as[1]
+            + self._b2 * self._r_as[2]
+        )
 
     @property
     def toxic_prob(self) -> float:
-        return float(self.belief[-1])
+        return self._b2
