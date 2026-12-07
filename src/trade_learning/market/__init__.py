@@ -36,12 +36,24 @@ from .replay import (
     round_price_to_tick,
     run_replay,
 )
+from .strategies import (
+    AdaptiveEWMACarteaJaimungalStrategy,
+    AvellanedaStoikovStrategy,
+    BayesianHMMCarteaJaimungalStrategy,
+    StaticCarteaJaimungalStrategy,
+    StaticTouchStrategy,
+    StrategyParams,
+    build_strategy_ladder,
+)
 
 __all__ = [
     "ASSET_SPECS",
     "DEPTH_GRID_BPS",
     "REGIME_NAMES",
+    "AdaptiveEWMACarteaJaimungalStrategy",
     "AssetSpec",
+    "AvellanedaStoikovStrategy",
+    "BayesianHMMCarteaJaimungalStrategy",
     "ChecksumVerificationError",
     "DayTape",
     "FillModel",
@@ -56,8 +68,12 @@ __all__ = [
     "ReplayConfig",
     "ReplayIndex",
     "ReplayResult",
+    "StaticCarteaJaimungalStrategy",
+    "StaticTouchStrategy",
+    "StrategyParams",
     "ToxicityHMMParams",
     "build_replay_index",
+    "build_strategy_ladder",
     "calibrate_on_training_days",
     "compute_causal_feature_streams",
     "default_study_dates",
