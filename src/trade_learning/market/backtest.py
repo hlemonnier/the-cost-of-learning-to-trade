@@ -3,7 +3,7 @@
 Supports:
   * ``--mode smoke``: fast (<30s) 2-day ``SOLUSDT`` sanity & reproducibility run.
   * ``--mode full``: multi-asset (``BTCUSDT``, ``ETHUSDT``, ``SOLUSDT``) strict
-    chronological walk-forward study (Train -> Validate -> 14-day OOS),
+    chronological walk-forward study (Train -> Validate -> 7-day OOS),
     conservative vs. optimistic fill bounds, latency half-life sweep
     (0..250 ms), maker-fee tier sensitivity, and Tardis 5-level L2 validation.
 """

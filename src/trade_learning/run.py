@@ -236,7 +236,9 @@ def execute(protocol, out, cache, config_path=None):
     specification_hash = _specification_hash(protocol)
     try:
         git_cwd = ROOT if ROOT.is_dir() else Path.cwd()
-        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=git_cwd, text=True).strip()
+        revision = subprocess.check_output(
+            ['git', 'rev-parse', 'HEAD'], cwd=git_cwd, stderr=subprocess.DEVNULL, text=True
+        ).strip()
     except (subprocess.CalledProcessError, FileNotFoundError, OSError):
         revision = 'uncommitted'
     manifest = dict(status='running', created_utc=datetime.now(timezone.utc).isoformat(),
