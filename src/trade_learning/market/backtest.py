@@ -437,8 +437,14 @@ def generate_figures(
         )
     ax2.set_xticks(x_pos)
     ax2.set_xticklabels(syms)
+    max_bar = max(
+        float(np.max(calibrations[s].hmm.regime_adverse_selection_bps)) for s in syms
+    )
+    ax2.set_ylim(0.0, max_bar * 1.22)
     ax2.set_ylabel("Touch 5s adverse selection (bps)")
-    ax2.set_title("Train-Calibrated Asymmetric Toxicity Regimes ([0, theta_toxic])")
+    ax2.set_title(
+        r"Train-Calibrated Asymmetric Toxicity Regimes ($[0, \theta_{\mathrm{toxic}}]$)"
+    )
     ax2.legend(frameon=False, fontsize=8.2, loc="upper left")
     fig.tight_layout()
     p1 = out_fig_dir / "fig1_markout_asymmetry.png"
@@ -470,13 +476,13 @@ def generate_figures(
         ev_i = dates_sorted.index("2023-08-17")
         ax1.axvline(ev_i, color="#7c3aed", linestyle=":", linewidth=1.2)
         ax1.text(
-            ev_i + 0.12,
-            ax1.get_ylim()[0] * 0.15,
+            ev_i + 0.14,
+            ax1.get_ylim()[0] * 0.52,
             "Aug 17 Crash",
-            fontsize=7.8,
+            fontsize=8.0,
             color="#7c3aed",
             rotation=90,
-            va="bottom",
+            va="center",
         )
     ax1.axhline(0.0, color="#111827", linestyle="--", linewidth=0.8)
     tick_idx = x_d[:: max(1, len(x_d) // 7)]
@@ -514,7 +520,13 @@ def generate_figures(
     ax2.set_yticklabels([short_lbl.get(s, s) for s in st_list])
     ax2.set_xlabel("bps per unit traded notional")
     ax2.set_title("Exact Reconciled OOS PnL Waterfall Attribution")
-    ax2.legend(frameon=False, fontsize=7.8, loc="best")
+    ax2.legend(
+        frameon=False,
+        fontsize=7.8,
+        loc="upper center",
+        bbox_to_anchor=(0.45, -0.15),
+        ncol=2,
+    )
     fig.tight_layout()
     p2 = out_fig_dir / "fig2_oos_pnl_waterfall.png"
     fig.savefig(p2)
@@ -522,27 +534,54 @@ def generate_figures(
     saved.append(str(p2))
 
     # ---- Figure 3: Latency Half-Life & Maker-Fee / Fill-Bound Sensitivity ----
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.2, 4.3))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.4, 4.4))
     if latency_rows:
         df_lat = pd.DataFrame(latency_rows)
+        ax1_r = ax1.twinx()
         for st in STRATEGY_ORDER:
             sub = df_lat[df_lat["strategy"] == st]
             if sub.empty:
                 continue
-            grp = sub.groupby("latency_ms")["net_pnl_bps_notional"].mean()
+            by_lat = (
+                sub.groupby(["latency_ms", "date"])["net_pnl_bps_day"]
+                .mean()
+                .groupby("latency_ms")
+                .mean()
+            )
             ax1.plot(
-                grp.index.to_numpy(dtype=float),
-                grp.to_numpy(dtype=float),
+                by_lat.index.to_numpy(dtype=float),
+                by_lat.to_numpy(dtype=float),
                 marker="o",
                 linewidth=2.0,
                 label=short_lbl.get(st, st),
                 color=colors.get(st, "#333333"),
             )
+        sub_m1 = df_lat[df_lat["strategy"] == "M1_PublicHMM_CJ"]
+        if not sub_m1.empty:
+            pk_grp = sub_m1.groupby("latency_ms")[
+                ["latency_pickoff_fills", "maker_fills"]
+            ].sum()
+            pk_pct = (
+                100.0
+                * pk_grp["latency_pickoff_fills"]
+                / np.maximum(pk_grp["maker_fills"], 1)
+            )
+            ax1_r.plot(
+                pk_pct.index.to_numpy(dtype=float),
+                pk_pct.to_numpy(dtype=float),
+                linestyle="--",
+                marker="^",
+                color="#7c3aed",
+                linewidth=1.4,
+                alpha=0.8,
+                label="Pick-off share (%)",
+            )
+            ax1_r.set_ylabel("M1 latency pick-off share (%)", color="#7c3aed")
         ax1.axhline(0.0, color="#111827", linestyle="--", linewidth=0.8)
         ax1.set_xlabel("Order / cancel latency (ms)")
-        ax1.set_ylabel("OOS Net Edge (bps / traded notional)")
-        ax1.set_title("Latency Half-Life Sensitivity (Conservative Queue)")
-        ax1.legend(frameon=False, fontsize=8.0, loc="best")
+        ax1.set_ylabel("OOS Mean Daily PnL (bps/day)")
+        ax1.set_title("Latency Sensitivity & Pick-Off Share (Conservative)")
+        ax1.legend(frameon=False, fontsize=7.8, loc="center right")
 
     if fee_rows:
         df_fee = pd.DataFrame(fee_rows)
@@ -552,7 +591,7 @@ def generate_figures(
                 continue
             ax2.plot(
                 sub["maker_fee_bps"].to_numpy(dtype=float),
-                sub["net_pnl_bps_notional"].to_numpy(dtype=float),
+                sub["mean_net_pnl_bps_day"].to_numpy(dtype=float),
                 marker="s",
                 linewidth=2.0,
                 label=short_lbl.get(st, st),
@@ -561,9 +600,9 @@ def generate_figures(
         ax2.axhline(0.0, color="#111827", linestyle="--", linewidth=0.9)
         ax2.axvline(0.0, color="#6b7280", linestyle=":", linewidth=0.9)
         ax2.set_xlabel("Maker fee tier (bps; negative = rebate)")
-        ax2.set_ylabel("OOS Net Edge (bps / traded notional)")
-        ax2.set_title("Maker-Fee Tier & Breakeven Curve (50 ms Conservative)")
-        ax2.legend(frameon=False, fontsize=8.0, loc="best")
+        ax2.set_ylabel("OOS Mean Daily PnL (bps/day)")
+        ax2.set_title("Maker-Fee Tier Sensitivity (50 ms Conservative)")
+        ax2.legend(frameon=False, fontsize=7.8, loc="lower left")
     fig.tight_layout()
     p3 = out_fig_dir / "fig3_latency_fee_sensitivity.png"
     fig.savefig(p3)
@@ -585,16 +624,21 @@ def generate_figures(
             f"Intraday Regime Dynamics — {case_study['symbol']} ({case_study['date']})"
         )
 
+        # Smooth 10-minute rolling average for legible intraday regime trace
+        win = min(10, max(1, len(p_tox_m1) // 20))
+        kern = np.ones(win, dtype=np.float64) / win
+        p_m1_s = np.convolve(p_tox_m1, kern, mode="same")
+        p_m2_s = np.convolve(p_tox_m2, kern, mode="same")
         ax2.fill_between(
-            hrs, 0.0, p_tox_m1, color="#0f766e", alpha=0.35, label="M1 P(Toxic)"
+            hrs, 0.0, p_m1_s, color="#0f766e", alpha=0.35, label="M1 P(Toxic) [10m]"
         )
         ax2.plot(
             hrs,
-            p_tox_m2,
+            p_m2_s,
             color="#dc2626",
-            linewidth=1.0,
-            alpha=0.85,
-            label="M2 P(Toxic)",
+            linewidth=1.3,
+            alpha=0.88,
+            label="M2 P(Toxic) [10m]",
         )
         ax2.set_ylabel("P(Toxic-Sweep)")
         ax2.set_ylim(-0.02, 1.05)
