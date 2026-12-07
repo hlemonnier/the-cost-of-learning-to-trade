@@ -87,7 +87,8 @@ def filter_step(beliefs, log_weights, signal, return_, actions, fills, candidate
         raise ValueError("beliefs and log weights must have shape (episodes,models)")
     if not np.isfinite(beliefs).all() or np.any(beliefs < 0) or np.any(beliefs > 1):
         raise ValueError("regime beliefs must be finite probabilities")
-    if np.isnan(log_weights).any() or np.isposinf(log_weights).any() or not np.isfinite(logsumexp(log_weights, axis=1)).all():
+    if (np.isnan(log_weights).any() or np.isposinf(log_weights).any()
+            or not np.isfinite(logsumexp(log_weights, axis=1)).all()):
         raise ValueError("each episode needs a finite, nonzero parameter prior")
     log_likelihood = observation_log_likelihood(signal, return_, actions, fills, theta)
     if log_likelihood.shape[:2] != beliefs.shape:
@@ -148,8 +149,13 @@ def fit_grid_posterior(pilot, candidate_theta, candidate_kappa, prior_log_weight
         beliefs, evidence = _hidden_update(beliefs, observation_ll, kappa)
         episode_ll += evidence
     log_likelihood = episode_ll.sum(axis=0)
-    prior = np.full(len(theta), -np.log(len(theta))) if prior_log_weights is None else np.asarray(prior_log_weights, dtype=float)
-    if prior.shape != theta.shape or np.isnan(prior).any() or np.isposinf(prior).any() or not np.isfinite(logsumexp(prior)):
+    prior = (
+        np.full(len(theta), -np.log(len(theta)))
+        if prior_log_weights is None
+        else np.asarray(prior_log_weights, dtype=float)
+    )
+    if (prior.shape != theta.shape or np.isnan(prior).any() or np.isposinf(prior).any()
+            or not np.isfinite(logsumexp(prior))):
         raise ValueError("invalid candidate model prior")
     joint = prior + log_likelihood
     log_weights = joint - logsumexp(joint)

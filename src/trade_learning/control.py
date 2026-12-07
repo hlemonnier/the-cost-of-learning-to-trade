@@ -18,7 +18,7 @@ import time
 
 import numpy as np
 from scipy import sparse
-from scipy.special import ndtr, ndtri, roots_hermitenorm
+from scipy.special import log_ndtr, logsumexp, ndtri, roots_hermitenorm
 
 from .model import ACTIONS, CP, CT, DEPTH, H, K, LAMBDA, MU, SIGMA, admissible, fill_probability
 from .numerics import (CONTROL_FORMAT_VERSION, stable_argmax, numerical_contract,
@@ -47,39 +47,54 @@ class ControlSolution:
         save_control(path, self)
 
 
-def _observation_outcomes(x, action, theta, nodes):
-    """Return (inventory change,L_minus(z),L_plus(z)) for every visible outcome."""
+def _observation_log_outcomes(x, action, theta, nodes):
+    """Return (inventory change, log L_minus(z), log L_plus(z)) for every visible outcome."""
     if action >= 9:
-        yield (1 if action == 9 else -1), np.ones_like(nodes), np.ones_like(nodes)
+        zeros = np.zeros_like(nodes, dtype=np.float64)
+        yield (1 if action == 9 else -1), zeros, zeros
         return
     submitted = [(s, int(k)) for s, k in zip((1, -1), ACTIONS[action]) if k >= 0]
-    scale = np.sqrt(1-theta*theta)
+    scale = np.sqrt(1 - theta * theta)
     thresholds = [float(ndtri(fill_probability(x, s, k))) for s, k in submitted]
     for bits in range(1 << len(submitted)):
-        lm, lp = np.ones_like(nodes), np.ones_like(nodes)
+        log_lm = np.zeros_like(nodes, dtype=np.float64)
+        log_lp = np.zeros_like(nodes, dtype=np.float64)
         dq = 0
         for j, ((side, _), threshold) in enumerate(zip(submitted, thresholds)):
             filled = (bits >> j) & 1
-            dq += side*filled
+            dq += side * filled
             direction = 1 if filled else -1
-            # Phi(-u), rather than 1-Phi(u), preserves small non-fill likelihoods.
-            lm *= ndtr(direction*(threshold+theta*side*nodes)/scale)
-            lp *= ndtr(direction*(threshold-theta*side*nodes)/scale)
-        yield dq, lm, lp
+            # log_ndtr(-u) preserves deep-tail likelihoods without premature underflow.
+            log_lm += log_ndtr(direction * (threshold + theta * side * nodes) / scale)
+            log_lp += log_ndtr(direction * (threshold - theta * side * nodes) / scale)
+        yield dq, log_lm, log_lp
 
 
-def _belief_kernel(beliefs, kappa, lm, lp, weights, active):
+def _observation_outcomes(x, action, theta, nodes):
+    """Return (inventory change, L_minus(z), L_plus(z)) for every visible outcome."""
+    for dq, log_lm, log_lp in _observation_log_outcomes(x, action, theta, nodes):
+        yield dq, np.exp(log_lm), np.exp(log_lp)
+
+
+def _belief_kernel(beliefs, kappa, log_lm, log_lp, weights, active):
     """Sparse outcome-weighted transition on belief; rows need not sum to one."""
     count = len(beliefs)
     b = beliefs[:, None]
-    mixture = (1-b)*lm[None, :]+b*lp[None, :]
+    lm = np.exp(log_lm)[None, :]
+    lp = np.exp(log_lp)[None, :]
+    mixture = (1 - b) * lm + b * lp
     if active:
-        posterior = np.broadcast_to(b, mixture.shape).copy()
-        np.divide(b*lp[None, :], mixture, out=posterior, where=mixture > 0)
-        target = np.clip(kappa+(1-2*kappa)*posterior, 0, 1)
-        mass = mixture*weights[None, :]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_prior_m = np.log1p(-b)
+            log_prior_p = np.log(b)
+        log_joint_m = log_prior_m + log_lm[None, :]
+        log_joint_p = log_prior_p + log_lp[None, :]
+        log_ev = logsumexp(np.stack((log_joint_m, log_joint_p), axis=-1), axis=-1)
+        posterior = np.where(np.isfinite(log_ev), np.exp(log_joint_p - log_ev), b)
+        target = np.clip(kappa + (1 - 2 * kappa) * posterior, 0, 1)
+        mass = mixture * weights[None, :]
     else:
-        target = np.clip(kappa+(1-2*kappa)*b, 0, 1)
+        target = np.clip(kappa + (1 - 2 * kappa) * b, 0, 1)
         mass = (mixture @ weights)[:, None]
     position = target*(count-1)
     low = np.floor(position).astype(np.int64)
@@ -137,8 +152,8 @@ def _build_operator(theta, kappa, qmax, beliefs, quadrature_points, mode):
             qs = np.flatnonzero(valid[:, action])
             if not len(qs):
                 continue
-            for dq, lm, lp in _observation_outcomes(x, action, effective_theta, nodes):
-                kernel = _belief_kernel(beliefs, kappa, lm, lp, weights, mode == "active")
+            for dq, log_lm, log_lp in _observation_log_outcomes(x, action, effective_theta, nodes):
+                kernel = _belief_kernel(beliefs, kappa, log_lm, log_lp, weights, mode == "active")
                 coo = kernel.tocoo()
                 for qi in qs:
                     qj = qi+dq
@@ -190,7 +205,7 @@ def solve_control(theta, kappa, horizon, qmax, belief_points, quadrature_points,
     for name, value, minimum in (("horizon", horizon, 0), ("qmax", qmax, 1),
                                   ("belief_points", belief_points, 2),
                                   ("quadrature_points", quadrature_points, 1)):
-        if not isinstance(value, (int, np.integer)) or value < minimum:
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or value < minimum:
             raise ValueError(f"{name} must be an integer >= {minimum}")
     started = time.perf_counter()
     beliefs = np.linspace(0, 1, 2 if mode == "full" else belief_points, dtype=np.float64)
@@ -251,7 +266,8 @@ def _checked_mask(specification):
             raise CacheIntegrityError(f'Invalid specification {name}')
     for name, upper, closed in (('theta', 1., False), ('kappa', 1., True)):
         value = specification[name]
-        if type(value) not in (int, float) or not np.isfinite(value) or value < 0 or (value > upper if closed else value >= upper):
+        out_of_range = value > upper if closed else value >= upper
+        if type(value) not in (int, float) or not np.isfinite(value) or value < 0 or out_of_range:
             raise CacheIntegrityError(f'Invalid specification {name}')
     qmax = specification['qmax']
     mask = admissible(np.arange(-qmax, qmax+1), qmax).copy()
@@ -296,7 +312,9 @@ def save_control(path, solution, *, metadata_name='metadata.json', specification
     """
     path = Path(path)
     if path.exists():
-        raise CacheIntegrityError(f'Artifact already exists: {path}; explicitly choose a new cache or remove this entry')
+        raise CacheIntegrityError(
+            f'Artifact already exists: {path}; explicitly choose a new cache or remove this entry'
+        )
     spec = dict(specification or _specification(solution))
     if spec != _specification(solution):
         raise CacheIntegrityError('Save specification does not match solved settings')

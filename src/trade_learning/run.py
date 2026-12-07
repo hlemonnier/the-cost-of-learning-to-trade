@@ -22,11 +22,13 @@ from .model import ACTIONS, fill_probability, MU, SIGMA
 from .policies import (CANDIDATE_THETA, CANDIDATE_KAPPA, POLICIES, TableBank,
                        GridPolicy, FixedPolicy, FullInformationReference)
 from .statistics import summarize
-from .protocol import (CONFIGURATION_CONTRACT, load_configuration, resolve_protocol,
-                       validate_protocol, validate_inference_support, protocol_fingerprint)
+from .protocol import (CONFIGURATION_CONTRACT, default_configuration, load_configuration,
+                       resolve_protocol, validate_protocol, validate_inference_support,
+                       protocol_fingerprint)
 
 
 ROOT = Path(__file__).resolve().parents[2]
+PACKAGE_DIR = Path(__file__).resolve().parent
 
 
 def clean_json(value):
@@ -50,8 +52,37 @@ def write_json(path, value):
 
 
 def source_hash():
-    files = sorted((ROOT / 'src' / 'trade_learning').glob('*.py'))
-    return hashlib.sha256(b''.join(p.name.encode()+p.read_bytes() for p in files)).hexdigest()
+    files = sorted(PACKAGE_DIR.glob('*.py'))
+    return hashlib.sha256(b''.join(p.name.encode() + p.read_bytes() for p in files)).hexdigest()
+
+
+def _resolve_config_path(config_path=None):
+    if config_path is not None:
+        return Path(config_path)
+    for base in (ROOT, Path.cwd()):
+        candidate = base / 'configs' / 'protocol.json'
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _load_raw_configuration(config_path=None):
+    path = _resolve_config_path(config_path)
+    if path is not None:
+        raw = load_configuration(path)
+        return raw, path, hashlib.sha256(path.read_bytes()).hexdigest()
+    raw = default_configuration()
+    payload = json.dumps(raw, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    return raw, None, hashlib.sha256(payload).hexdigest()
+
+
+def _specification_hash(protocol):
+    for base in (ROOT, Path.cwd()):
+        for rel in ('docs/model_spec.md', 'BENCHMARK.md'):
+            candidate = base / rel
+            if candidate.is_file():
+                return hashlib.sha256(candidate.read_bytes()).hexdigest()
+    return protocol_fingerprint(protocol)
 
 
 def seed_for(master, namespace, environment, pilot):
@@ -70,8 +101,8 @@ def pilot_hash(arrays):
     return h.hexdigest()
 
 
-def make_protocol(profile, belief_points=None, quadrature_points=None):
-    raw = load_configuration(ROOT / 'configs' / 'protocol.json')
+def make_protocol(profile, belief_points=None, quadrature_points=None, config_path=None):
+    raw, _, _ = _load_raw_configuration(config_path)
     result = resolve_protocol(raw, profile, belief_points, quadrature_points)
     validate_inference_support(result, CANDIDATE_THETA, CANDIDATE_KAPPA, POLICIES)
     return result
@@ -111,9 +142,15 @@ def evaluate_batch(policy_name, fit, tapes, bank, theta, kappa):
             wrong_confident += (((prior_belief > .9) & (actual == 0))
                                 | ((prior_belief < .1) & (actual == 1)))
             if t > 0:
-                switch_age = np.where(tapes.h[:, t] != tapes.h[:, t-1], 0, switch_age+1)
-            recent = switch_age < 10
-            switch_error += recent*((prior_belief >= .5) != (actual == 1))
+                switch_age = np.where(tapes.h[:, t] != tapes.h[:, t - 1], 0, switch_age + 1)
+            # Exclude switch_age == 0 (pre-observation step) and score 0.5 ties symmetrically.
+            recent = (switch_age >= 1) & (switch_age <= 10)
+            pred_error = np.where(
+                prior_belief == 0.5,
+                0.5,
+                ((prior_belief > 0.5) != (actual == 1)).astype(float),
+            )
+            switch_error += recent * pred_error
             switch_count += recent
         else:
             prediction_rho = np.zeros(count)
@@ -181,14 +218,12 @@ def evaluate_batch(policy_name, fit, tapes, bank, theta, kappa):
     return pd.DataFrame(result)
 
 
-def execute(protocol, out, cache):
+def execute(protocol, out, cache, config_path=None):
     # Validate direct callers before filesystem writes, table construction, or
     # simulator sampling. A valid CLI path alone is not an execution contract.
     protocol = validate_protocol(protocol)
     validate_inference_support(protocol, CANDIDATE_THETA, CANDIDATE_KAPPA, POLICIES)
-    configuration_path = ROOT / 'configs' / 'protocol.json'
-    load_configuration(configuration_path)
-    configuration_hash = hashlib.sha256(configuration_path.read_bytes()).hexdigest()
+    _, configuration_path, configuration_hash = _load_raw_configuration(config_path)
     resolved_hash = protocol_fingerprint(protocol)
     from .numerics import numerical_contract
 
@@ -198,10 +233,11 @@ def execute(protocol, out, cache):
     (out / 'pilots').mkdir(exist_ok=True)
     (out / 'batches').mkdir(exist_ok=True)
     code_hash = source_hash()
-    specification_hash = hashlib.sha256((ROOT / 'BENCHMARK.md').read_bytes()).hexdigest()
+    specification_hash = _specification_hash(protocol)
     try:
-        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    except subprocess.CalledProcessError:
+        git_cwd = ROOT if ROOT.is_dir() else Path.cwd()
+        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=git_cwd, text=True).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
         revision = 'uncommitted'
     manifest = dict(status='running', created_utc=datetime.now(timezone.utc).isoformat(),
                     protocol=protocol, code_hash=code_hash, git_revision=revision,
@@ -281,7 +317,8 @@ def execute(protocol, out, cache):
     write_json(out / 'summary.json', summarize(data, protocol))
     if source_hash() != code_hash:
         raise RuntimeError('Production source changed during evaluation; results must be rerun after freezing.')
-    if hashlib.sha256(configuration_path.read_bytes()).hexdigest() != configuration_hash:
+    if (configuration_path is not None
+            and hashlib.sha256(configuration_path.read_bytes()).hexdigest() != configuration_hash):
         raise RuntimeError('Configuration file changed during evaluation; results cannot be marked complete.')
     if protocol_fingerprint(protocol) != resolved_hash:
         raise RuntimeError('Resolved protocol changed during evaluation; results cannot be marked complete.')
@@ -304,10 +341,12 @@ def main():
     parser.add_argument('--profile', choices=['smoke', 'full'], default='smoke')
     parser.add_argument('--out', default='outputs/smoke')
     parser.add_argument('--cache', default='outputs/control_cache')
+    parser.add_argument('--config', type=Path, default=None)
     parser.add_argument('--belief-points', type=int)
     parser.add_argument('--quadrature-points', type=int)
     args = parser.parse_args()
-    execute(make_protocol(args.profile, args.belief_points, args.quadrature_points), args.out, args.cache)
+    protocol = make_protocol(args.profile, args.belief_points, args.quadrature_points, config_path=args.config)
+    execute(protocol, args.out, args.cache, config_path=args.config)
 
 
 if __name__ == '__main__':

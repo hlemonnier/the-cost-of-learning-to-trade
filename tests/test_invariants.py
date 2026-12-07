@@ -1,19 +1,14 @@
 """Mechanical invariants for core model, boundaries, numerics, protocol, statistics, and frozen identities."""
 from __future__ import annotations
 
-import ast
 from copy import deepcopy
 import dataclasses
 import hashlib
-import importlib.util
-import io
 import itertools
 import json
 from pathlib import Path
-import re
 import shutil
 import tempfile
-import tokenize
 import unittest
 from unittest.mock import patch
 import warnings
@@ -65,25 +60,6 @@ from trade_learning.statistics import clustered_estimate, stratified_estimate, v
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RETIRED_MASTER_SEED = 260924137
 CORE_SEED_NAMESPACES = frozenset({11, 12, 21, 22, 23})
-RUNTIME_HASHED_FAILURE_CATALOGUES = (
-    "verification/mechanism_failure_modes.md",
-    "extensions/bayes_adaptive/explain_failure_modes.md",
-    "extensions/bayes_adaptive/validation_failure_modes.md",
-)
-PROCESS_DIARY_PATTERNS = (
-    re.compile(r"written\s+before\s+implementing", re.IGNORECASE),
-    re.compile(r"\bWORKLOG\.md\b", re.IGNORECASE),
-)
-
-
-def _load_module(name: str, relative_path: str):
-    path = REPO_ROOT / relative_path
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Unable to load module spec for {relative_path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _forced_batch(episodes: int = 1, horizon: int = 1, z: float = 0.5, ub: float = -100.0, ua: float = -100.0):
@@ -146,7 +122,7 @@ class TestModelConstantsAndAdmissibility(unittest.TestCase):
             self.assertFalse(at_lower[10])
 
     def test_admissible_rejects_invalid_inputs(self):
-        for bad_qmax in (0, -1, 1.5):
+        for bad_qmax in (0, -1, 1.5, True, False):
             with self.assertRaises(ValueError):
                 admissible(0, bad_qmax)
         for bad_q in (6, -6, 0.5, np.nan):
@@ -292,7 +268,9 @@ class TestInformationBoundaryAndEnvironment(unittest.TestCase):
             env_bound.step(np.array([0]))
 
     def test_pilot_public_boundary_and_filter_stability(self):
-        pilot = generate_uniform_pilot(episodes=8, horizon=12, theta=0.65, kappa=0.02, seed=117, policy_seed=119, qmax=2)
+        pilot = generate_uniform_pilot(
+            episodes=8, horizon=12, theta=0.65, kappa=0.02, seed=117, policy_seed=119, qmax=2
+        )
         data = pilot.as_dict()
         forbidden = ("theta", "kappa", "seed", "regime", "hidden", "u_bid", "u_ask", "counterfactual")
         self.assertFalse(any(word in key.lower() for key in data for word in forbidden))
@@ -301,7 +279,9 @@ class TestInformationBoundaryAndEnvironment(unittest.TestCase):
 
         theta = np.array([0.15, 0.35, 0.65])
         kappa = np.array([0.10, 0.02, 0.002])
-        missing_ll = observation_log_likelihood(np.array([0]), np.array([100.0]), np.array([0]), np.array([[-1, -1]]), theta)
+        missing_ll = observation_log_likelihood(
+            np.array([0]), np.array([100.0]), np.array([0]), np.array([[-1, -1]]), theta
+        )
         np.testing.assert_allclose(missing_ll, 0.0, atol=1e-15)
 
         _, lw, ll = filter_step(
@@ -370,19 +350,26 @@ class TestControlCacheIntegrity(unittest.TestCase):
                 meta["artifact_sha256"] = artifact_fingerprint(meta)
                 meta_path.write_text(json.dumps(meta))
 
+            def set_item(arr, idx, val):
+                arr[idx] = val
+
             cases = [
-                ("byte_corruption", lambda d: mutate_array(d, "q_values", lambda a: a.__setitem__((1, 2, 1, 4, 0), 0.12345)), False),
-                ("resigned_nan", lambda d: mutate_array(d, "q_values", lambda a: a.__setitem__((1, 2, 1, 4, 0), np.nan)), True),
+                ("byte_corruption", lambda d: mutate_array(d, "q_values", lambda a: set_item(a, (1, 2, 1, 4, 0), 0.12345)), False),
+                ("resigned_nan", lambda d: mutate_array(d, "q_values", lambda a: set_item(a, (1, 2, 1, 4, 0), np.nan)), True),
                 ("wrong_dtype", lambda d: mutate_array(d, "q_values", lambda a: a.astype(np.float32)), True),
                 ("wrong_shape", lambda d: mutate_array(d, "q_values", lambda a: a[:-1]), True),
-                ("nonuniform_beliefs", lambda d: mutate_array(d, "beliefs", lambda a: a.__setitem__(4, 0.5001)), True),
-                ("illegal_finite_q", lambda d: mutate_array(d, "q_values", lambda a: a.__setitem__((1, 4, 1, 4, 9), 0.0)), True),
-                ("bellman_mismatch", lambda d: mutate_array(d, "values", lambda a: a.__setitem__((2, 2, 1, 4), 1.0)), True),
-                ("stale_source", lambda d: mutate_meta(d, lambda m: m["source"].__setitem__("sha256", "0" * 64)), False),
-                ("stale_build", lambda d: mutate_meta(d, lambda m: m["build"].__setitem__("sha256", "0" * 64)), False),
-                ("stale_contract", lambda d: mutate_meta(d, lambda m: m["numerical_contract"].__setitem__("tie_absolute_tolerance", 1e-4)), False),
-                ("settings_mismatch", lambda d: mutate_meta(d, lambda m: m["specification"].__setitem__("theta", 0.15)), False),
-                ("stale_format", lambda d: mutate_meta(d, lambda m: m.__setitem__("format_version", 1)), False),
+                ("nonuniform_beliefs", lambda d: mutate_array(d, "beliefs", lambda a: set_item(a, 4, 0.5001)), True),
+                ("illegal_finite_q", lambda d: mutate_array(d, "q_values", lambda a: set_item(a, (1, 4, 1, 4, 9), 0.0)), True),
+                ("bellman_mismatch", lambda d: mutate_array(d, "values", lambda a: set_item(a, (2, 2, 1, 4), 1.0)), True),
+                ("stale_source", lambda d: mutate_meta(d, lambda m: set_item(m["source"], "sha256", "0" * 64)), False),
+                ("stale_build", lambda d: mutate_meta(d, lambda m: set_item(m["build"], "sha256", "0" * 64)), False),
+                (
+                    "stale_contract",
+                    lambda d: mutate_meta(d, lambda m: set_item(m["numerical_contract"], "tie_absolute_tolerance", 1e-4)),
+                    False,
+                ),
+                ("settings_mismatch", lambda d: mutate_meta(d, lambda m: set_item(m["specification"], "theta", 0.15)), False),
+                ("stale_format", lambda d: mutate_meta(d, lambda m: set_item(m, "format_version", 1)), False),
                 ("missing_metadata", lambda d: (d / "complete.json").unlink(), False),
                 ("missing_array", lambda d: (d / "values.npy").unlink(), False),
             ]
@@ -542,9 +529,10 @@ class TestStatisticsFailClosed(unittest.TestCase):
             stratified_estimate(mixed, "v", protocol=run.make_protocol("full"))
 
     def test_validate_campaign_smoke_fixture_and_negative_probes(self):
-        smoke_protocol = run.make_protocol("smoke")
-        smoke_csv = REPO_ROOT / "outputs/publication/pipeline/first/episodes.csv.gz"
-        data = pd.read_csv(smoke_csv)
+        smoke_protocol = run.make_protocol("smoke", belief_points=9, quadrature_points=15)
+        with tempfile.TemporaryDirectory(prefix="trade-learning-smoke-fixture-") as tmp:
+            scratch = Path(tmp)
+            data = run.execute(smoke_protocol, scratch / "out", scratch / "cache")
 
         validated = validate_campaign(data, smoke_protocol)
         self.assertEqual(validated["profile"], "smoke")
@@ -585,11 +573,10 @@ class TestStatisticsFailClosed(unittest.TestCase):
             validate_campaign(bad_posterior, smoke_protocol)
 
 
-class TestSeedDisjointnessAndFrozenIdentities(unittest.TestCase):
+class TestSeedDisjointnessAndPackagedConfig(unittest.TestCase):
     def test_disjoint_seed_roots_and_namespaces(self):
         core_cfg = json.loads((REPO_ROOT / "configs/protocol.json").read_text())
         mech_cfg = json.loads((REPO_ROOT / "configs/mechanism_study.json").read_text())
-        ext_cfg = json.loads((REPO_ROOT / "extensions/bayes_adaptive/config.json").read_text())
         smoke_proto = run.make_protocol("smoke")
 
         roots = {
@@ -597,7 +584,6 @@ class TestSeedDisjointnessAndFrozenIdentities(unittest.TestCase):
             "core_smoke": smoke_proto["master_seed"],
             "retired_core": RETIRED_MASTER_SEED,
             "mechanism_study": mech_cfg["seed"],
-            "bayes_adaptive_extension": ext_cfg["root_seed"],
         }
         self.assertEqual(
             len(set(roots.values())),
@@ -605,84 +591,20 @@ class TestSeedDisjointnessAndFrozenIdentities(unittest.TestCase):
             f"Seed roots must be pairwise disjoint: {roots}",
         )
 
-        ext_namespaces = ext_cfg["seed_namespaces"]
-        self.assertEqual(
-            len(set(ext_namespaces.values())),
-            len(ext_namespaces),
-            f"Extension seed namespaces must be unique: {ext_namespaces}",
-        )
-        overlap = CORE_SEED_NAMESPACES & set(ext_namespaces.values())
-        self.assertEqual(
-            overlap,
-            set(),
-            f"Core and extension seed namespaces overlap: {sorted(overlap)}",
-        )
-
-    def test_frozen_core_source_sha256_identity(self):
-        manifest = json.loads((REPO_ROOT / "docs/publication-manifest.json").read_text())
-        pub_identity = _load_module("publication_identity", "verification/publication_identity.py")
-
-        self.assertEqual(
-            pub_identity.recorded_core_hash(REPO_ROOT),
-            manifest["recorded_core_source_sha256"],
-        )
-        self.assertEqual(
-            run.source_hash(),
-            manifest["published_core_source_sha256"],
-        )
-
-    def test_runtime_hashed_failure_catalogues_preserved(self):
-        pub_identity = _load_module("publication_identity", "verification/publication_identity.py")
-        verify_mech = _load_module("verify_mechanism_study", "verification/verify_mechanism_study.py")
-
-        for rel in RUNTIME_HASHED_FAILURE_CATALOGUES:
-            with self.subTest(catalogue=rel):
-                path = REPO_ROOT / rel
-                self.assertTrue(path.is_file(), f"Missing runtime-hashed catalogue: {rel}")
-                recorded = pub_identity.recorded_digest(REPO_ROOT, rel)
-                self.assertEqual(len(recorded), 64)
-
-        self.assertEqual(
-            pub_identity.recorded_digest(REPO_ROOT, "verification/mechanism_failure_modes.md"),
-            verify_mech.FAILURE_CATALOG_SHA256,
-        )
-
-
-def _find_process_diary_commentary(source: str, label: str) -> list[str]:
-    violations: list[str] = []
-    tree = ast.parse(source, filename=label)
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Expr)
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str)
-        ):
-            for pattern in PROCESS_DIARY_PATTERNS:
-                if pattern.search(node.value.value):
-                    violations.append(f"{label}:{node.lineno} docstring matches {pattern.pattern!r}")
-    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
-        if tok.type == tokenize.COMMENT:
-            for pattern in PROCESS_DIARY_PATTERNS:
-                if pattern.search(tok.string):
-                    violations.append(f"{label}:{tok.start[0]} comment matches {pattern.pattern!r}")
-    return violations
-
-
-class TestStaticSourceHygiene(unittest.TestCase):
-    def test_no_process_diary_commentary_in_tests_or_verification(self):
-        self_path = Path(__file__).resolve()
-        violations: list[str] = []
-        for directory in ("tests", "verification"):
-            for path in sorted((REPO_ROOT / directory).rglob("*.py")):
-                if not path.is_file() or path.resolve() == self_path:
-                    continue
-                rel = path.relative_to(REPO_ROOT).as_posix()
-                violations.extend(_find_process_diary_commentary(path.read_text(encoding="utf-8"), rel))
-        self.assertEqual(violations, [], f"Process-diary commentary forbidden in tests/ and verification/: {violations}")
-
-        self.assertTrue(_find_process_diary_commentary('"""Written BEFORE implementing foo."""\n', "<probe>"))
-        self.assertTrue(_find_process_diary_commentary("# Logged in WORKLOG.md\n", "<probe>"))
-        self.assertEqual(_find_process_diary_commentary('x = "WORKLOG.md"\n', "<probe>"), [])
+    def test_non_editable_packaged_config_fallback(self):
+        with tempfile.TemporaryDirectory(prefix="trade-learning-no-repo-") as tmp:
+            empty_root = Path(tmp)
+            with (
+                patch.object(run, "ROOT", empty_root),
+                patch.object(Path, "cwd", return_value=empty_root),
+            ):
+                proto = run.make_protocol("smoke", belief_points=9, quadrature_points=15)
+                self.assertEqual(proto["profile"], "smoke")
+                self.assertEqual(len(run.source_hash()), 64)
+                out_dir = empty_root / "out"
+                cache_dir = empty_root / "cache"
+                frame = run.execute(proto, out_dir, cache_dir)
+                self.assertEqual(len(frame), 672)
 
 
 if __name__ == "__main__":

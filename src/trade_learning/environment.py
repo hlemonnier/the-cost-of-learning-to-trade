@@ -7,7 +7,6 @@ defensive copies enforce memory separation; Python is not a security sandbox.
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from typing import Mapping
 import numpy as np
 from scipy.special import ndtri
 
@@ -71,7 +70,8 @@ def generate_exogenous(episodes, horizon, theta, kappa, seed, variant="nominal")
     regimes and geometric flips share their regime RNG; signal, return, two
     side noises and fixed-duration phase each have distinct spawned streams.
     """
-    if int(episodes) != episodes or int(horizon) != horizon or episodes < 1 or horizon < 1:
+    if (isinstance(episodes, (bool, np.bool_)) or isinstance(horizon, (bool, np.bool_))
+            or int(episodes) != episodes or int(horizon) != horizon or episodes < 1 or horizon < 1):
         raise ValueError("episodes and horizon must be positive integers")
     episodes, horizon = int(episodes), int(horizon)
     if not 0 <= theta < 1 or not 0 <= kappa <= 1:
@@ -147,7 +147,7 @@ class BatchedEnvironment:
     """Evaluator-owned batched ledger with atomic legality checks before steps."""
 
     def __init__(self, tapes: ExogenousBatch, qmax=5):
-        if int(qmax) != qmax or qmax < 1:
+        if isinstance(qmax, (bool, np.bool_)) or int(qmax) != qmax or qmax < 1:
             raise ValueError("qmax must be a positive integer")
         self._tapes = tapes
         self.qmax = int(qmax)

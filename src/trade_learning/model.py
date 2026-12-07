@@ -26,7 +26,7 @@ def admissible(q, qmax=5):
     paired quote whose ask would offset it if that ask also filled.
     """
     q = np.asarray(q)
-    if int(qmax) != qmax or qmax < 1:
+    if isinstance(qmax, (bool, np.bool_)) or int(qmax) != qmax or qmax < 1:
         raise ValueError("qmax must be a positive integer")
     if not np.all(np.isfinite(q)) or np.any(q != np.floor(q)) or np.any(abs(q) > qmax):
         raise ValueError("inventory must be an integer within the configured bound")

@@ -27,8 +27,18 @@ _FIXED_FULL = {
     "online_updates": "joint parameter/regime posterior within each episode only",
     "algorithm_selection": "fixed in advance; no final-data tuning",
 }
+_DEFAULT_NUMERICAL = {
+    "belief_points": 641,
+    "quadrature_points": 161,
+    "belief_overrides": {"0.65,0.002": 1281},
+}
 _NUMERICAL_FIELDS = {"belief_points", "quadrature_points", "belief_overrides"}
 _INTEGER_FIELDS = {"version", "horizon", "qmax", "pilots", "pilot_episodes", "test_episodes", "master_seed"}
+
+
+def default_configuration():
+    """Return a validated copy of the packaged default full-profile configuration."""
+    return validate_configuration({**_FIXED_FULL, **_DEFAULT_NUMERICAL})
 
 
 def _integer(value, name, minimum=1):
@@ -57,7 +67,9 @@ def validate_configuration(raw):
     expected_keys = set(_FIXED_FULL) | _NUMERICAL_FIELDS
     if not isinstance(raw, dict) or set(raw) != expected_keys:
         supplied = set(raw) if isinstance(raw, dict) else set()
-        raise ValueError(f"configuration fields differ: missing={sorted(expected_keys-supplied)}, unknown={sorted(supplied-expected_keys)}")
+        missing = sorted(expected_keys - supplied)
+        unknown = sorted(supplied - expected_keys)
+        raise ValueError(f"configuration fields differ: missing={missing}, unknown={unknown}")
     for name in _INTEGER_FIELDS:
         _integer(raw[name], name, 0 if name == "master_seed" else 1)
     for name, expected in _FIXED_FULL.items():
@@ -110,7 +122,9 @@ def validate_protocol(protocol):
     expected_keys = set(_FIXED_FULL) | _NUMERICAL_FIELDS | {"profile", "environments"}
     if not isinstance(protocol, dict) or set(protocol) != expected_keys:
         supplied = set(protocol) if isinstance(protocol, dict) else set()
-        raise ValueError(f"resolved protocol fields differ: missing={sorted(expected_keys-supplied)}, unknown={sorted(supplied-expected_keys)}")
+        missing = sorted(expected_keys - supplied)
+        unknown = sorted(supplied - expected_keys)
+        raise ValueError(f"resolved protocol fields differ: missing={missing}, unknown={unknown}")
     profile = protocol["profile"]
     if profile not in ("full", "smoke"):
         raise ValueError("resolved profile must be 'full' or 'smoke'")
@@ -148,4 +162,5 @@ def environment_names(protocol):
 
 def protocol_fingerprint(protocol):
     resolved = validate_protocol(protocol)
-    return hashlib.sha256(json.dumps(resolved, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    payload = json.dumps(resolved, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode()).hexdigest()

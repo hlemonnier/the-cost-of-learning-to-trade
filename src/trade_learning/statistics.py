@@ -106,7 +106,11 @@ def validate_campaign(data, protocol):
     _columns(data, required)
     for name in financial+execution+actions+["theta", "kappa"]:
         _finite(data, name)
-    expected_sets = {"environment": environment_names(protocol), "variant": protocol["variants"], "policy": protocol["policies"]}
+    expected_sets = {
+        "environment": environment_names(protocol),
+        "variant": protocol["variants"],
+        "policy": protocol["policies"],
+    }
     for name, expected in expected_sets.items():
         if data[name].isna().any() or set(data[name].unique()) != set(expected):
             raise ValueError(f"campaign {name} strata differ from the declared protocol")
@@ -210,9 +214,10 @@ def summarize(data, protocol):
         if 'post_switch_window_periods' in group and group.post_switch_window_periods.sum() > 0:
             record['metrics']['post_switch_error_10'] = float(
                 group.post_switch_error_count.sum()/group.post_switch_window_periods.sum())
-        if policy in {'active', 'noinfo', 'myopic'} and group.submitted_sides.sum() > 0:
+        if policy != 'full_information' and group.submitted_sides.sum() > 0:
             record['metrics']['score_residual_per_side'] = float(
-                group[[f'score_sum_x{x}' for x in [-1, 0, 1]]].sum().sum()/group.submitted_sides.sum())
+                group[[f'score_sum_x{x}' for x in [-1, 0, 1]]].sum().sum() / group.submitted_sides.sum()
+            )
         quantile = float(group.pnl.quantile(.05))
         record['downside'] = {'pnl_5pct_quantile': quantile,
                               'pnl_lower_5pct_mean': float(group.loc[group.pnl <= quantile, 'pnl'].mean()),
