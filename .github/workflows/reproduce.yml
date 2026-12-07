@@ -12,7 +12,7 @@ permissions:
 jobs:
   static-and-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,10 +21,10 @@ jobs:
           cache: pip
       - name: Install package and dev tools
         run: python -m pip install -e ".[dev]"
-      - name: Lint Python sources with Ruff
+      - name: Lint Python sources with Ruff (strict E/F, zero ignores)
         run: ruff check src tests verification report
-      - name: Run unit, invariant, and hygiene tests
-        run: python -m pytest -q tests/
+      - name: Run full offline test suite (invariants, core, bayes-adaptive, market, hygiene)
+        run: python -m pytest -v -W error tests/
 
   cold-reproduction:
     runs-on: ubuntu-latest
@@ -35,8 +35,8 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - name: Install research package
-        run: python -m pip install -e .
+      - name: Install non-editable wheel
+        run: python -m pip install .
       - name: Repeat smoke pipeline with separate cold caches
         run: python verification/verify_pipeline.py --out outputs/reproduction/pipeline
       - name: Export repeatable evidence

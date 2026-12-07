@@ -1,10 +1,10 @@
 # Reproducing the Study
 
-All commands run from the repository root. The synthetic benchmark and verification suite require no API keys or GPU.
+All commands run from the repository root. Core synthetic benchmarks, Bayes-adaptive sweeps, and the entire `pytest` suite run offline with no API keys or GPU. The real-market LOB backtests download free, unauthenticated public data from `data.binance.vision` (with official `.CHECKSUM` SHA-256 verification) and Tardis public 1st-of-month L2 archives.
 
 ## Installation
 
-Python 3.12+ is required. For development and verification:
+Python 3.12+ is required. Both editable and standard non-editable wheel installations are supported:
 
 ```bash
 python3.12 -m venv .venv
@@ -12,30 +12,62 @@ source .venv/bin/activate
 python -m pip install -e ".[dev]"
 ```
 
-To install exact pinned dependency versions:
+For non-editable wheel installation (matching CI):
+
+```bash
+python -m pip install .
+```
+
+For exact pinned dependency versions:
 
 ```bash
 python -m pip install -r requirements-lock.txt
-python -m pip install -e . --no-deps
+python -m pip install --no-deps .
 ```
 
-## Fast Verification Suite
+## 1. Static Analysis, Unit Tests & Cold Smoke Pipeline (Offline)
 
 ```bash
 ruff check src tests verification report
-python -m pytest -q tests/
+python -m pytest -v -W error tests/
 python verification/verify_pipeline.py --out outputs/reproduction/pipeline
 ```
 
-`verify_pipeline.py` launches two fresh subprocesses with separate temporary control caches and asserts exact equality across all 672 smoke episode records, accounting reconciliation, action admissibility, terminal liquidation, policy/stress coverage, and posterior resets.
+`pytest` executes all five test modules (`test_doc_hygiene.py`, `test_invariants.py`, `test_core_upgrades.py`, `test_bayes_adaptive.py`, `test_market_microstructure.py`) with warnings promoted to errors. `verify_pipeline.py` launches two independent cold-cache subprocesses and checks exact equality across all 672 smoke episode records.
 
-A single smoke run can be executed directly via:
+## 2. Bayes-Adaptive Phase Boundary (Offline)
 
 ```bash
-python -m trade_learning.run --profile smoke --out outputs/reproduction/smoke
+python -m trade_learning.bayes_adaptive.phase_boundary \
+  --workers 4 \
+  --out outputs/reproduction/bayes_adaptive
 ```
 
-## Standalone Component Verifiers
+Reproduces both `baseline_reconciliation.json` (`17x33x33 GH25`, 30,000 paired Rao-Blackwellized trajectories) and the 20-regime `phase_boundary.csv` (`13x25x25 GH19`) using compact `int8` policy storage.
+
+## 3. Real-Market LOB Microstructure Backtest (Public Binance Vision + Tardis L2)
+
+Fast 2-day `SOLUSDT` smoke check (<30s, downloads ~15 MB to gitignored `data/cache`):
+
+```bash
+python -m trade_learning.market.backtest \
+  --mode smoke \
+  --out outputs/reproduction/market_smoke \
+  --cache-dir data/cache
+```
+
+Full multi-asset walk-forward study (33 Binance Vision UM Futures days across `BTCUSDT`/`ETHUSDT`/`SOLUSDT` from `2023-08-12..22` + 6 Tardis 5-level `book_snapshot_5` L2 days from `2024-01-01` & `2024-02-01`, conservative/optimistic fill bounds, `0..250 ms` latency sweep, maker-fee tiers, and all 4 figures; ~12 min on Apple Silicon):
+
+```bash
+python -m trade_learning.market.backtest \
+  --mode full \
+  --out outputs/reproduction/market_full \
+  --cache-dir data/cache
+```
+
+All downloaded raw tick/L2 archives stay inside gitignored `data/cache` and are never committed to Git.
+
+## 4. Standalone Core Synthetic Verifiers & Full Campaign
 
 ```bash
 python verification/verify_environment.py
@@ -44,7 +76,7 @@ python verification/verify_control.py --quick --output outputs/reproduction/redu
 python verification/verify_numerical_contract.py --out outputs/reproduction/numerical_contract
 ```
 
-## Full Synthetic Simulation Campaign
+To run a full nine-environment synthetic campaign:
 
 ```bash
 python -m trade_learning.run --profile full \
@@ -52,11 +84,9 @@ python -m trade_learning.run --profile full \
   --cache outputs/control_cache/reproduction_full
 ```
 
-Always write to a fresh `--out` and `--cache` path under gitignored `outputs/reproduction/` and `outputs/control_cache/`. The full nine-environment campaign evaluates 90 independent pilots, seven policies, and three variants (189,000 policy episodes). For uniform 641/1,281 belief-grid solves, budget 16 GiB RAM and 30 GiB temporary disk for cached control tables.
+## 5. Compiling Legacy LaTeX Papers (Optional)
 
-## Building LaTeX PDFs
-
-With [Tectonic](https://tectonic-typesetting.github.io/) installed, compile from `report/` into a gitignored reproduction directory:
+With [Tectonic](https://tectonic-typesetting.github.io/) installed:
 
 ```bash
 cd report
