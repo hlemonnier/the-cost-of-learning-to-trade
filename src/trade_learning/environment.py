@@ -162,7 +162,8 @@ class BatchedEnvironment:
                  "directional_pnl", "execution_exposure_pnl", "inventory_sq_sum",
                  "inventory_post_sq_sum", "inventory_abs_sum", "max_abs_inventory",
                  "passive_fills", "market_fills", "directional_exposure",
-                 "execution_selection", "market_innovation")
+                 "execution_selection", "market_innovation", "inventory_innovation",
+                 "rao_blackwell_stage_sum")
         self._metrics = {name: np.zeros(self.episodes) for name in names}
         self._action_counts = np.zeros((self.episodes, 11), dtype=np.int32)
         self._fill_counts = np.zeros((self.episodes, 2), dtype=np.int32)
@@ -209,11 +210,14 @@ class BatchedEnvironment:
         passive_delta_q = np.zeros(self.episodes, dtype=np.int16)
         market_delta_q = np.zeros(self.episodes, dtype=np.int16)
         metrics = self._metrics
+        rb_stage = self._q * MU * x - LAMBDA * (self._q.astype(float) ** 2)
         for side_index, (side, noise) in enumerate(((1, self._tapes.u_bid[:, t]),
                                                   (-1, self._tapes.u_ask[:, t]))):
             depth = depths[:, side_index]
             is_submitted = submitted[:, side_index]
-            threshold = ndtri(fill_probability(x, side, np.maximum(depth, 0)))
+            prob = fill_probability(x, side, np.maximum(depth, 0))
+            threshold = ndtri(prob)
+            density = np.exp(-0.5 * threshold * threshold) / np.sqrt(2 * np.pi)
             realized = (rho * side * z + residual * noise <= threshold) & is_submitted
             fills[is_submitted, side_index] = realized[is_submitted].astype(np.int8)
             quantities[:, side_index] = realized
@@ -227,6 +231,11 @@ class BatchedEnvironment:
             metrics["passive_fills"] += realized
             self._fill_counts[:, side_index] += realized
             fees += realized * CP
+            rb_stage += np.where(
+                is_submitted,
+                prob * (distance - CP + side * MU * x) - SIGMA * rho * density,
+                0.0,
+            )
         for action, side, side_index in ((9, 1, 0), (10, -1, 1)):
             selected = actions == action
             delta_cash += selected * (-side * self._price - H - CT)
@@ -238,12 +247,15 @@ class BatchedEnvironment:
             metrics["market_spread_cost"] += selected * H
             metrics["market_fills"] += selected
             fees += selected * CT
+            rb_stage += selected * (side * MU * x - H - CT)
         return_ = MU * x + SIGMA * z
         metrics["directional_pnl"] += self._q * return_
         metrics["execution_exposure_pnl"] += delta_q * return_
         metrics["directional_exposure"] += self._q * return_ + delta_q * MU * x
         metrics["execution_selection"] += passive_delta_q * SIGMA * z
         metrics["market_innovation"] += market_delta_q * SIGMA * z
+        metrics["inventory_innovation"] += self._q * SIGMA * z
+        metrics["rao_blackwell_stage_sum"] += rb_stage
         metrics["inventory_sq_sum"] += self._q.astype(float)**2
         metrics["inventory_abs_sum"] += abs(self._q)
         self._cash += delta_cash
@@ -273,12 +285,18 @@ class BatchedEnvironment:
         reconciled = (metrics["spread_capture"] - metrics["passive_fees"]
                       - metrics["market_fees"] - metrics["market_spread_cost"]
                       + metrics["directional_pnl"] + metrics["execution_exposure_pnl"] - liquidation)
+        objective = pnl - LAMBDA * metrics["inventory_sq_sum"]
+        martingale_cv = metrics["inventory_innovation"] + metrics["market_innovation"]
+        rb_objective = metrics["rao_blackwell_stage_sum"] - liquidation
         metrics.update(terminal_inventory=terminal_q, terminal_units=terminal_units,
                        liquidation_cost=liquidation, liquidation_fees=terminal_units * CT,
                        liquidation_spread=terminal_units * H, pnl=pnl,
                        risk_penalty=LAMBDA * metrics["inventory_sq_sum"],
                        inventory_penalty=LAMBDA * metrics["inventory_sq_sum"],
-                       objective=pnl - LAMBDA * metrics["inventory_sq_sum"],
+                       objective=objective,
+                       martingale_control_variate=martingale_cv,
+                       cv_objective=objective - martingale_cv,
+                       rao_blackwell_objective=rb_objective,
                        reconciled_pnl=reconciled, reconciliation_error=pnl - reconciled,
                        turnover=metrics["passive_fills"] + metrics["market_fills"] + terminal_units,
                        action_counts=self._action_counts, fill_counts=self._fill_counts,

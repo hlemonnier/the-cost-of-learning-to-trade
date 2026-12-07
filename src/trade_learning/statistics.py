@@ -152,26 +152,197 @@ def validate_campaign(data, protocol):
     return protocol
 
 
-def clustered_estimate(frame, value, alpha=.05, *, expected_pilots=None, expected_episodes=None):
+def clustered_estimate(
+    frame,
+    value,
+    alpha=.05,
+    *,
+    expected_pilots=None,
+    expected_episodes=None,
+    variance_floor=True,
+):
+    """Pilot-clustered mean and Student CI with optional within-pilot MC variance floor.
+
+    When true between-pilot variance is near zero, the low-df sample variance
+    S^2 across M pilot means can fluctuate far below the known high-df
+    within-pilot Monte Carlo variance W. Flooring at max(S^2, W)/M prevents
+    downward SE underestimation while remaining identical when S^2 >= W.
+    """
     _alpha(alpha)
     _validate_cluster(frame, value, expected_pilots, expected_episodes)
     groups = frame.groupby('pilot')[value]
     means = groups.mean().to_numpy()
     n = len(means)
     between_observed = float(np.var(means, ddof=1))
-    within = float((groups.var(ddof=1).fillna(0.)/groups.size()).mean())
-    se = np.sqrt(between_observed/n)
-    critical = float(student_t.ppf(1-alpha/2, n-1))
+    within = float((groups.var(ddof=1).fillna(0.) / groups.size()).mean())
+    effective_var = max(between_observed, within) if variance_floor else between_observed
+    se = float(np.sqrt(effective_var / n))
+    raw_se = float(np.sqrt(between_observed / n))
+    within_se = float(np.sqrt(within / n))
+    critical = float(student_t.ppf(1 - alpha / 2, n - 1))
     mean = float(np.mean(means))
-    return _finite_result(dict(mean=mean, se=float(se), low=mean-critical*se,
-                high=mean+critical*se, pilots=n, episodes=len(frame),
-                df=n-1,
-                observed_pilot_mean_variance=between_observed,
-                within_pilot_mean_variance=within,
-                estimated_between_pilot_variance=max(between_observed-within, 0.)))
+    return _finite_result(dict(
+        mean=mean,
+        se=se,
+        raw_pilot_se=raw_se,
+        within_mc_se=within_se,
+        variance_floored=int(variance_floor and within > between_observed),
+        low=mean - critical * se,
+        high=mean + critical * se,
+        pilots=n,
+        episodes=len(frame),
+        df=n - 1,
+        observed_pilot_mean_variance=between_observed,
+        within_pilot_mean_variance=within,
+        estimated_between_pilot_variance=max(between_observed - within, 0.),
+    ))
 
 
-def stratified_estimate(frame, value, alpha=.05, *, protocol):
+def paired_bootstrap_ci(differences, alpha=.05, *, n_resamples=2000, seed=0):
+    """Nonparametric percentile bootstrap CI for independent paired episode differences."""
+    _alpha(alpha)
+    arr = np.asarray(differences, dtype=float)
+    if arr.ndim != 1 or arr.size < 2 or not np.isfinite(arr).all():
+        raise ValueError("differences must be a finite 1D array with at least two observations")
+    if isinstance(n_resamples, (bool, np.bool_)) or int(n_resamples) < 100:
+        raise ValueError("n_resamples must be an integer >= 100")
+    rng = np.random.default_rng(seed)
+    n = arr.size
+    indices = rng.integers(0, n, size=(int(n_resamples), n))
+    boot_means = arr[indices].mean(axis=1)
+    low, high = np.quantile(boot_means, [alpha / 2, 1 - alpha / 2])
+    one_sided = float(np.quantile(boot_means, alpha))
+    return _finite_result(dict(
+        mean=float(arr.mean()),
+        se=float(np.std(boot_means, ddof=1)),
+        analytic_se=float(np.std(arr, ddof=1) / np.sqrt(n)),
+        low=float(low),
+        high=float(high),
+        one_sided_lower=one_sided,
+        n=int(n),
+        n_resamples=int(n_resamples),
+    ))
+
+
+def bootstrap_clustered_ci(
+    frame,
+    value,
+    alpha=.05,
+    *,
+    n_resamples=2000,
+    seed=0,
+    expected_pilots=None,
+    expected_episodes=None,
+):
+    """Cluster-level percentile bootstrap CI over independent pilot means."""
+    _alpha(alpha)
+    _validate_cluster(frame, value, expected_pilots, expected_episodes)
+    if isinstance(n_resamples, (bool, np.bool_)) or int(n_resamples) < 100:
+        raise ValueError("n_resamples must be an integer >= 100")
+    means = frame.groupby('pilot')[value].mean().to_numpy(dtype=float)
+    rng = np.random.default_rng(seed)
+    n = len(means)
+    idx = rng.integers(0, n, size=(int(n_resamples), n))
+    boot_means = means[idx].mean(axis=1)
+    low, high = np.quantile(boot_means, [alpha / 2, 1 - alpha / 2])
+    return _finite_result(dict(
+        mean=float(means.mean()),
+        se=float(np.std(boot_means, ddof=1)),
+        low=float(low),
+        high=float(high),
+        one_sided_lower=float(np.quantile(boot_means, alpha)),
+        pilots=n,
+        episodes=len(frame),
+        n_resamples=int(n_resamples),
+    ))
+
+
+def bootstrap_stratified_ci(frame, value, alpha=.05, *, protocol, n_resamples=2000, seed=0):
+    """Stratified cluster bootstrap across the declared fixed environment mixture."""
+    protocol = validate_protocol(protocol)
+    _alpha(alpha)
+    _columns(frame, ["environment", "pilot", "episode", value])
+    expected_envs = environment_names(protocol)
+    if frame.environment.isna().any() or set(frame.environment.unique()) != set(expected_envs):
+        raise ValueError("stratified evidence differs from the explicitly declared population")
+    if isinstance(n_resamples, (bool, np.bool_)) or int(n_resamples) < 100:
+        raise ValueError("n_resamples must be an integer >= 100")
+    rng = np.random.default_rng(seed)
+    stratum_boots = []
+    stratum_means = []
+    for env in expected_envs:
+        g = frame[frame.environment == env]
+        _validate_cluster(g, value, protocol['pilots'], protocol['test_episodes'])
+        means = g.groupby('pilot')[value].mean().to_numpy(dtype=float)
+        idx = rng.integers(0, len(means), size=(int(n_resamples), len(means)))
+        stratum_boots.append(means[idx].mean(axis=1))
+        stratum_means.append(float(means.mean()))
+    agg_boot = np.mean(stratum_boots, axis=0)
+    low, high = np.quantile(agg_boot, [alpha / 2, 1 - alpha / 2])
+    return _finite_result(dict(
+        mean=float(np.mean(stratum_means)),
+        se=float(np.std(agg_boot, ddof=1)),
+        low=float(low),
+        high=float(high),
+        one_sided_lower=float(np.quantile(agg_boot, alpha)),
+        environments=len(expected_envs),
+        pilots=len(expected_envs) * protocol['pilots'],
+        episodes=len(frame),
+        n_resamples=int(n_resamples),
+    ))
+
+
+def rao_blackwell_paired_estimate(
+    policy_metrics,
+    baseline_metrics,
+    alpha=.05,
+    *,
+    estimator="rao_blackwell_objective",
+    n_resamples=2000,
+    seed=0,
+):
+    """Paired episode comparison using Rao-Blackwellized or martingale-CV objectives.
+
+    Accepts dicts or DataFrames returned by BatchedEnvironment.finalize() and
+    reports exact variance reduction relative to raw realized objectives.
+    """
+    _alpha(alpha)
+    if estimator not in ("rao_blackwell_objective", "cv_objective"):
+        raise ValueError("estimator must be 'rao_blackwell_objective' or 'cv_objective'")
+    raw_diff = np.asarray(policy_metrics["objective"], dtype=float) - np.asarray(
+        baseline_metrics["objective"], dtype=float
+    )
+    rb_diff = np.asarray(policy_metrics[estimator], dtype=float) - np.asarray(
+        baseline_metrics[estimator], dtype=float
+    )
+    if raw_diff.ndim != 1 or raw_diff.shape != rb_diff.shape or raw_diff.size < 2:
+        raise ValueError("paired metrics require matching 1D arrays of length >= 2")
+    if not (np.isfinite(raw_diff).all() and np.isfinite(rb_diff).all()):
+        raise ValueError("paired metrics contain nonfinite values")
+    n = raw_diff.size
+    crit = float(student_t.ppf(1 - alpha / 2, n - 1))
+    raw_var = float(np.var(raw_diff, ddof=1))
+    rb_var = float(np.var(rb_diff, ddof=1))
+    rb_se = float(np.sqrt(rb_var / n))
+    raw_se = float(np.sqrt(raw_var / n))
+    rb_mean = float(rb_diff.mean())
+    boot = paired_bootstrap_ci(rb_diff, alpha=alpha, n_resamples=n_resamples, seed=seed)
+    return _finite_result(dict(
+        mean=rb_mean,
+        se=rb_se,
+        low=rb_mean - crit * rb_se,
+        high=rb_mean + crit * rb_se,
+        bootstrap_low=boot["low"],
+        bootstrap_high=boot["high"],
+        raw_mean=float(raw_diff.mean()),
+        raw_se=raw_se,
+        variance_reduction_factor=float(raw_var / rb_var) if rb_var > 0 else 1.0,
+        se_reduction_factor=float(raw_se / rb_se) if rb_se > 0 else 1.0,
+        episodes=int(n),
+    ))
+
+
+def stratified_estimate(frame, value, alpha=.05, *, protocol, variance_floor=True):
     """Uniform fixed environment mixture; randomness is pilot and test streams."""
     protocol = validate_protocol(protocol)
     _alpha(alpha)
@@ -179,7 +350,8 @@ def stratified_estimate(frame, value, alpha=.05, *, protocol):
     if frame.environment.isna().any() or set(frame.environment.unique()) != set(environment_names(protocol)):
         raise ValueError("stratified evidence differs from the explicitly declared population")
     estimates = [clustered_estimate(g, value, alpha, expected_pilots=protocol['pilots'],
-                                   expected_episodes=protocol['test_episodes'])
+                                   expected_episodes=protocol['test_episodes'],
+                                   variance_floor=variance_floor)
                  for _, g in frame.groupby('environment')]
     count = len(estimates)
     mean = float(np.mean([r['mean'] for r in estimates]))
@@ -244,6 +416,7 @@ def summarize(data, protocol):
     delta = (pivot[primary_policy]-pivot[baseline_policy]).rename('difference').reset_index()
     nominal = delta[delta.variant == 'nominal']
     primary = stratified_estimate(nominal, 'difference', protocol=protocol)
+    primary['bootstrap'] = bootstrap_stratified_ci(nominal, 'difference', protocol=protocol)
     primary['policy'] = primary_policy
     primary['baseline'] = baseline_policy
     primary['threshold'] = protocol['deployment_threshold']
