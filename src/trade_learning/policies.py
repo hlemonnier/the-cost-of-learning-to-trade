@@ -12,9 +12,15 @@ import hashlib
 from pathlib import Path
 
 import numpy as np
+from scipy.special import ndtri
 
-from .filtering import filter_step
-from .model import REGIME_MODES, regime_mean_rho
+from .filtering import (
+    adaptive_filter_step,
+    filter_step,
+    sign_weighted_residual,
+    temper_pilot_posterior,
+)
+from .model import ACTIONS, REGIME_MODES, SIGMA, fill_probability, regime_mean_rho
 from .numerics import stable_argmax, control_key, manifest_fingerprint
 
 
@@ -257,6 +263,144 @@ class OneStepVOIPolicy(GridPolicy):
 
     def __init__(self, fit, episodes, bank, *, regime_mode=None):
         super().__init__('voi1', fit, episodes, bank, regime_mode=regime_mode)
+
+
+def _action_phi_sums():
+    """Precompute sum_s I_s * phi(Phi^{-1}(p(x, s, depth))) for x in (-1,0,1), action 0..10."""
+    table = np.zeros((3, 11), dtype=float)
+    for xi, x in enumerate((-1, 0, 1)):
+        for action in range(1, 9):
+            total = 0.0
+            for side, depth in zip((1, -1), ACTIONS[action]):
+                if depth >= 0:
+                    thr = float(ndtri(fill_probability(x, side, int(depth))))
+                    total += float(np.exp(-0.5 * thr * thr) / np.sqrt(2.0 * np.pi))
+            table[xi, action] = total
+    table.setflags(write=False)
+    return table
+
+
+_ACTION_PHI_SUM = _action_phi_sums()
+
+
+class AdaptiveGridPolicy(GridPolicy):
+    """Stress-resilient Bayesian learner with tempered/adaptive prior and signal-slope filter.
+
+    Addresses two structural failure modes of the frozen-pilot GridPolicy while
+    preserving the strict public-data boundary:
+      1. Pilot kappa lock-in under non-Markov/fixed-duration shifts: configurable
+         prior regularization (`prior_mode='uniform_kappa' | 'floor' | 'tempered' | 'raw'`)
+         plus optional per-step Markov `model_drift`.
+      2. Signal-dependent adverse selection (`rho(x) = rho_0 * (1 + gamma * x)`):
+         causal ridge estimator of `gamma` from sign-aligned public execution residuals,
+         feeding both the immediate selection-cost adjustment and the online filter.
+    """
+
+    def __init__(
+        self,
+        mode,
+        fit,
+        episodes,
+        bank,
+        *,
+        prior_mode='uniform_kappa',
+        floor_eps=0.02,
+        temper_beta=1.0,
+        model_drift=0.0,
+        adapt_signal_slope=False,
+        slope_ridge=10.0,
+        slope_clip=0.35,
+        regime_mode=None,
+    ):
+        if prior_mode not in {'raw', 'floor', 'uniform_kappa', 'tempered'}:
+            raise ValueError(f'Unknown prior_mode {prior_mode!r}')
+        if isinstance(slope_ridge, (bool, np.bool_)) or not np.isfinite(slope_ridge) or slope_ridge <= 0:
+            raise ValueError('slope_ridge must be positive and finite')
+        if isinstance(slope_clip, (bool, np.bool_)) or not np.isfinite(slope_clip) or not 0.0 <= slope_clip < 0.9:
+            raise ValueError('slope_clip must lie in [0, 0.9)')
+        super().__init__(mode, fit, episodes, bank, regime_mode=regime_mode)
+        self.prior_mode = prior_mode
+        self.model_drift = float(model_drift)
+        self.adapt_signal_slope = bool(adapt_signal_slope)
+        self.slope_ridge = float(slope_ridge)
+        self.slope_clip = float(slope_clip)
+        if prior_mode == 'uniform_kappa':
+            init_lw = temper_pilot_posterior(
+                fit.log_weights,
+                floor_eps=floor_eps,
+                temper_beta=temper_beta,
+                reset_kappa=True,
+                candidate_theta=CANDIDATE_THETA,
+                candidate_kappa=CANDIDATE_KAPPA,
+            )
+        elif prior_mode == 'floor':
+            init_lw = temper_pilot_posterior(fit.log_weights, floor_eps=floor_eps, temper_beta=1.0)
+        elif prior_mode == 'tempered':
+            init_lw = temper_pilot_posterior(fit.log_weights, floor_eps=floor_eps, temper_beta=temper_beta)
+        else:
+            init_lw = np.array(fit.log_weights, dtype=float, copy=True)
+        self.initial_log_weights = np.array(init_lw, dtype=float, copy=True)
+        self.log_weights = np.broadcast_to(self.initial_log_weights, (episodes, len(CANDIDATE_THETA))).copy()
+        self.starting_posterior_hash = array_hash(self.initial_log_weights)
+        self._slope_num = np.zeros(episodes, dtype=float)
+        self._slope_den = np.zeros(episodes, dtype=float)
+        self.gamma_hat = np.zeros(episodes, dtype=float)
+
+    def predict_rho_at(self, signal):
+        """Signal-conditioned predicted adverse-selection correlation."""
+        base = self.predict_rho()
+        if not self.adapt_signal_slope:
+            return base
+        return np.clip(base * (1.0 + self.gamma_hat * np.asarray(signal, dtype=float)), -0.999999, 0.999999)
+
+    def choose(self, observation):
+        if not 0 <= observation.t < observation.horizon:
+            raise ValueError('Cannot choose an action after the terminal horizon')
+        remaining = 1 if self.mode == 'myopic' else observation.horizon - observation.t
+        weights = np.exp(self.log_weights)
+        beliefs = self._effective_beliefs(observation)
+        scores = np.zeros((len(observation.inventory), 11))
+        for m, table in enumerate(self.tables):
+            scores += weights[:, m, None] * interpolate_scores(
+                table, remaining, observation.inventory, observation.signal,
+                beliefs[:, m], self.bank.qmax,
+            )
+        if self.adapt_signal_slope and np.any(self.gamma_hat != 0.0):
+            base_rho = self.predict_rho()
+            x = observation.signal.astype(float)
+            phi_row = _ACTION_PHI_SUM[observation.signal + 1]
+            # Exact immediate expected selection-cost shift for rho(x) = rho_0 * (1 + gamma * x).
+            scores -= SIGMA * (self.gamma_hat * x * base_rho)[:, None] * phi_row
+        scores[~observation.admissible_actions] = -np.inf
+        return stable_argmax(scores, observation.admissible_actions, axis=1).astype(np.int8)
+
+    def update(self, feedback):
+        pre_rho = self.predict_rho()
+        state_slope = self.gamma_hat if self.adapt_signal_slope else 0.0
+        self.beliefs, self.log_weights, self.predictive_loglik = adaptive_filter_step(
+            self.beliefs,
+            self.log_weights,
+            feedback.signal,
+            feedback.return_,
+            feedback.action,
+            feedback.fills,
+            CANDIDATE_THETA,
+            CANDIDATE_KAPPA,
+            regime_mode=self.regime_mode,
+            model_drift=self.model_drift,
+            state_slope=state_slope,
+        )
+        if self.adapt_signal_slope:
+            res = sign_weighted_residual(
+                feedback.signal, feedback.return_, feedback.action, feedback.fills, pre_rho,
+            )
+            self._slope_num += res['regressor'] * res['target']
+            self._slope_den += res['regressor'] ** 2
+            self.gamma_hat = np.clip(
+                self._slope_num / (self.slope_ridge + self._slope_den),
+                -self.slope_clip,
+                self.slope_clip,
+            )
 
 
 class FixedPolicy:
