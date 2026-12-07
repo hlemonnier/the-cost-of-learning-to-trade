@@ -8,21 +8,22 @@ the analytic proof and is not a certified interval-arithmetic calculation.
 from __future__ import annotations
 
 from functools import lru_cache
-from itertools import product
 import math
 
 import numpy as np
 from scipy.integrate import quad
-from scipy.special import expit, log_ndtr, ndtr, ndtri
+from scipy.special import expit, log_ndtr, ndtr, ndtri, roots_hermitenorm
+
+from .model import ACTIONS, CP, CT, DEPTH, H, SIGMA, fill_probability
 
 
-_H = .025
-_DEPTH = .025
-_CP = .001
-_CT = .002
-_SIGMA = .30
-_LIQ = _H + _CT
-_ACTIONS = tuple(product((-1, 0, 1), repeat=2)) + ((-2, -2), (-2, -2))
+_H = H
+_DEPTH = DEPTH
+_CP = CP
+_CT = CT
+_SIGMA = SIGMA
+_LIQ = H + CT
+_ACTIONS = tuple((int(b), int(a)) for b, a in ACTIONS)
 _SQRT_TWO_PI = math.sqrt(2 * math.pi)
 
 
@@ -62,7 +63,7 @@ def conditional_log_likelihood(theta: float, regime: int, x: int, z, depths, fil
             continue
         if depth not in (0, 1) or np.any(~np.isin(fill, (0, 1))):
             raise ValueError("Submitted depth must be 0/1 and fill must be 0/1")
-        a = ndtri(expit(-.3 - .7 * depth - .2 * side * x))
+        a = ndtri(fill_probability(x, side, depth))
         v = (a - regime * theta * side * z) / scale
         result += np.where(np.asarray(fill) == 1, log_ndtr(v), log_ndtr(-v))
     return float(result) if result.ndim == 0 else result
@@ -124,7 +125,19 @@ def action_table(theta: float = .35) -> list[dict]:
             bad_reward = spread_net_fees - selection_magnitude - _LIQ * liquidation_units
             good_reward = spread_net_fees + selection_magnitude - _LIQ * liquidation_units
             name = "abstain" if action == 0 else f"bid_{bid}_ask_{ask}"
-        rows.append({"action": action, "name": name, "bid_depth": bid, "ask_depth": ask, "sides": sides, "reward_bad": float(bad_reward), "reward_good": float(good_reward), "kl_bad_good": float(kl), "expected_terminal_units": float(liquidation_units), "both_fill_probability": float(both), "cost_per_nat": float(-bad_reward / kl) if kl else None})
+        rows.append({
+            "action": action,
+            "name": name,
+            "bid_depth": bid,
+            "ask_depth": ask,
+            "sides": sides,
+            "reward_bad": float(bad_reward),
+            "reward_good": float(good_reward),
+            "kl_bad_good": float(kl),
+            "expected_terminal_units": float(liquidation_units),
+            "both_fill_probability": float(both),
+            "cost_per_nat": float(-bad_reward / kl) if kl else None,
+        })
     return rows
 
 
@@ -146,7 +159,12 @@ def feedback_affinity(theta: float, action: int = 8) -> tuple[float, float]:
                 continue
             a = ndtri(expit(-.3 - .7 * depth))
             v0, v1 = (a - theta * side * z) / scale, (a + theta * side * z) / scale
-            log_affinity += float(np.logaddexp(.5 * (log_ndtr(v0) + log_ndtr(v1)), .5 * (log_ndtr(-v0) + log_ndtr(-v1))))
+            log_affinity += float(
+                np.logaddexp(
+                    .5 * (log_ndtr(v0) + log_ndtr(v1)),
+                    .5 * (log_ndtr(-v0) + log_ndtr(-v1)),
+                )
+            )
         return _phi(z) * math.exp(log_affinity)
 
     return _integrate(integrand)
@@ -176,10 +194,210 @@ def reduction_constants(theta: float = .35, delta: float = .05) -> dict:
     cheapest = min(informative, key=lambda row: row["cost_per_nat"])
     eta = cheapest["cost_per_nat"]
     affinity, affinity_error = feedback_affinity(theta, 8)
-    return {"theta": theta, "delta": delta, "regime_bad": 1, "regime_good": -1, "fixed_signal": 0, "liquidation_cost_per_unit": _LIQ, "fill_probabilities": p, "thresholds": thresholds, "gross_cost_per_side_by_depth": side_costs, "minimum_gross_cost_per_side": minimum_cost, "continuous_side_kl": gaussian_kl, "side_kl_by_depth": side_kl, "maximum_side_kl": max(side_kl), "testing_kl_requirement": beta, "side_bound_gaussian": beta / gaussian_kl, "side_bound_exact": beta / max(side_kl), "period_bound_gaussian": beta / (2 * gaussian_kl), "period_bound_exact": beta / (2 * max(side_kl)), "minimum_integer_periods_exact": math.ceil(beta / (2 * max(side_kl))), "economic_bound_analytic": minimum_cost * beta / gaussian_kl, "economic_bound_exact_sides": minimum_cost * beta / max(side_kl), "minimum_cost_per_nat": eta, "minimum_cost_per_nat_action": cheapest["action"], "economic_bound_exact_action": eta * beta, "optimal_bad_action": max(rows, key=lambda row: row["reward_bad"])["action"], "optimal_good_action": max(rows, key=lambda row: row["reward_good"])["action"], "optimal_good_reward": max(row["reward_good"] for row in rows), "deep_two_sided_affinity": affinity, "quadrature_error_estimates": {"side_kl": [ve[1] for ve in values_errors], "affinity": affinity_error}, "numerical_status": "Exact integral formulas evaluated by adaptive quadrature; error estimates are not certified interval bounds."}
+    return {
+        "theta": theta,
+        "delta": delta,
+        "regime_bad": 1,
+        "regime_good": -1,
+        "fixed_signal": 0,
+        "liquidation_cost_per_unit": _LIQ,
+        "fill_probabilities": p,
+        "thresholds": thresholds,
+        "gross_cost_per_side_by_depth": side_costs,
+        "minimum_gross_cost_per_side": minimum_cost,
+        "continuous_side_kl": gaussian_kl,
+        "side_kl_by_depth": side_kl,
+        "maximum_side_kl": max(side_kl),
+        "testing_kl_requirement": beta,
+        "side_bound_gaussian": beta / gaussian_kl,
+        "side_bound_exact": beta / max(side_kl),
+        "period_bound_gaussian": beta / (2 * gaussian_kl),
+        "period_bound_exact": beta / (2 * max(side_kl)),
+        "minimum_integer_periods_exact": math.ceil(beta / (2 * max(side_kl))),
+        "economic_bound_analytic": minimum_cost * beta / gaussian_kl,
+        "economic_bound_exact_sides": minimum_cost * beta / max(side_kl),
+        "minimum_cost_per_nat": eta,
+        "minimum_cost_per_nat_action": cheapest["action"],
+        "economic_bound_exact_action": eta * beta,
+        "optimal_bad_action": max(rows, key=lambda row: row["reward_bad"])["action"],
+        "optimal_good_action": max(rows, key=lambda row: row["reward_good"])["action"],
+        "optimal_good_reward": max(row["reward_good"] for row in rows),
+        "deep_two_sided_affinity": affinity,
+        "quadrature_error_estimates": {
+            "side_kl": [ve[1] for ve in values_errors],
+            "affinity": affinity_error,
+        },
+        "numerical_status": (
+            "Exact integral formulas evaluated by adaptive quadrature; "
+            "error estimates are not certified interval bounds."
+        ),
+    }
 
 
-def simulate_identification(theta: float = .35, delta: float = .05, repeats: int = 40_000, seed: int = 2026092404) -> dict:
+def _binary_entropy(p: float) -> float:
+    if p <= 0.0:
+        return 0.0
+    if p >= 0.5:
+        return math.log(2.0)
+    return -(p * math.log(p) + (1.0 - p) * math.log(1.0 - p))
+
+
+def _binary_entropy_inv(u: float) -> float:
+    """Conservative lower inverse h_2^{-1}(u) on [0, ln 2] -> [0, 1/2]."""
+    if u <= 0.0:
+        return 0.0
+    if u >= math.log(2.0):
+        return 0.5
+    lo, hi = 0.0, 0.5
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if _binary_entropy(mid) < u:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def _bsc_convolution(kappa: float, p: float) -> float:
+    return kappa * (1.0 - p) + (1.0 - kappa) * p
+
+
+def _mgl_stationary_entropy(kappa: float, info_rate: float) -> float:
+    """Conservative lower root of u = h_2(kappa * h_2^{-1}(max(0, u - info_rate)))."""
+    lo, hi = 0.0, math.log(2.0)
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        rhs = _binary_entropy(_bsc_convolution(kappa, _binary_entropy_inv(max(0.0, mid - info_rate))))
+        if mid < rhs:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+@lru_cache(maxsize=128)
+def channel_capacity(theta: float, action: int = 4, quadrature_points: int = 161) -> float:
+    """Exact symmetric binary-input mutual information I(H; O | b=1/2, action) at x=0."""
+    _theta_check(theta)
+    if action not in range(11):
+        raise ValueError("Invalid action")
+    if theta == 0.0 or action == 0 or action >= 9:
+        return 0.0
+    sides = [(s, k) for s, k in zip((1, -1), _ACTIONS[action]) if k >= 0]
+    thresholds = [float(ndtri(fill_probability(0, s, k))) for s, k in sides]
+    scale = math.sqrt(1.0 - theta * theta)
+    nodes, weights = roots_hermitenorm(quadrature_points)
+    weights = weights / _SQRT_TWO_PI
+    mi = 0.0
+    for bits in range(1 << len(sides)):
+        lp = np.zeros_like(nodes)
+        lm = np.zeros_like(nodes)
+        for j, ((side, _), thr) in enumerate(zip(sides, thresholds)):
+            direction = 1.0 if ((bits >> j) & 1) else -1.0
+            lp += log_ndtr(direction * (thr - theta * side * nodes) / scale)
+            lm += log_ndtr(direction * (thr + theta * side * nodes) / scale)
+        pp, pm = np.exp(lp), np.exp(lm)
+        mix = 0.5 * (pp + pm)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            term = np.where(
+                mix > 0.0,
+                0.5 * pp * (lp - np.log(mix)) + 0.5 * pm * (lm - np.log(mix)),
+                0.0,
+            )
+        mi += float(np.dot(weights, term))
+    return max(0.0, mi)
+
+
+def switching_regret_bound(theta: float = .35, kappa: float = .02, horizon: int = 300) -> dict:
+    """Non-asymptotic switching-regime Bayesian regret lower bound against full information.
+
+    Combines two exact inequalities for any causal policy on the T-period
+    reset switching model (Markov flip rate kappa in (0, 1/2), fixed x=0):
+      1. Tracking-error floor via Mrs. Gerber's Lemma (Wyner-Ziv 1973):
+         H(H_{t+1} | F_{t+1}) >= h_2(kappa * h_2^{-1}(max(0, H(H_t | F_t) - I_t))),
+         with per-step Bayes regret >= gamma * h_2^{-1}(H(H_t | F_t)),
+         where gamma = 2 * g_step(1/2) = min_a [Delta_+(a) + Delta_-(a)].
+      2. Probing-cost inequality via concavity of mutual information in belief:
+         I(H_t; O_t | F_t, A_t=a) <= b_t * D_a <= (b_t * Delta_+(a)) / eta,
+         implying R_T >= eta * T * I_bar alongside R_T >= gamma * T * h_2^{-1}(u*(kappa, I_bar)).
+    """
+    _theta_check(theta)
+    if theta == 0.0:
+        raise ValueError("theta must be strictly positive for regime switching regret")
+    if not np.isfinite(kappa) or not 0.0 < kappa < 0.5:
+        raise ValueError("kappa must lie strictly in (0, 0.5)")
+    if isinstance(horizon, (bool, np.bool_)) or not isinstance(horizon, (int, np.integer)) or horizon < 1:
+        raise ValueError("horizon must be a positive integer")
+    horizon = int(horizon)
+    rows = action_table(theta)
+    r_bad = np.array([row["reward_bad"] for row in rows], dtype=float)
+    r_good = np.array([row["reward_good"] for row in rows], dtype=float)
+    r_bad_star = float(np.max(r_bad))
+    r_good_star = float(np.max(r_good))
+    # Concave one-step regret minorant slope gamma = min_a [Delta_+(a) + Delta_-(a)].
+    gamma = float(np.min((r_bad_star - r_bad) + (r_good_star - r_good)))
+    informative = [row for row in rows if row["sides"] > 0]
+    eta = min((r_bad_star - row["reward_bad"]) / row["kl_bad_good"] for row in informative)
+    if eta <= 0.0 or gamma <= 0.0:
+        raise ValueError("This theta does not satisfy positive bad-regime learning cost")
+    capacities = [channel_capacity(theta, a) for a in range(11)]
+    c_max = max(capacities)
+    c_max_action = int(np.argmax(capacities))
+
+    # Bound 1: Exact finite-T Mrs. Gerber tracking floor at full channel capacity.
+    u = math.log(2.0)
+    bayes_error_sum = 0.0
+    for _ in range(horizon):
+        bayes_error_sum += _binary_entropy_inv(u)
+        u = _binary_entropy(_bsc_convolution(kappa, _binary_entropy_inv(max(0.0, u - c_max))))
+    tracking_lb = gamma * bayes_error_sum
+
+    # Bound 2: Stationary-average probing-cost vs tracking-error trade-off.
+    def f_cost(rate: float) -> float:
+        return eta * horizon * rate
+
+    def f_track(rate: float) -> float:
+        return gamma * horizon * _binary_entropy_inv(_mgl_stationary_entropy(kappa, rate))
+
+    if f_cost(c_max) <= f_track(c_max):
+        tradeoff_lb = f_track(c_max)
+        optimal_rate = c_max
+    else:
+        lo, hi = 0.0, c_max
+        for _ in range(80):
+            mid = 0.5 * (lo + hi)
+            if f_cost(mid) < f_track(mid):
+                lo = mid
+            else:
+                hi = mid
+        tradeoff_lb = min(f_cost(hi), f_track(lo))
+        optimal_rate = 0.5 * (lo + hi)
+
+    lower_bound = max(tracking_lb, tradeoff_lb)
+    return {
+        "theta": float(theta),
+        "kappa": float(kappa),
+        "horizon": horizon,
+        "expected_switches": float((horizon - 1) * kappa),
+        "concave_regret_slope": gamma,
+        "minimum_cost_per_nat": float(eta),
+        "max_channel_capacity": float(c_max),
+        "max_channel_capacity_action": c_max_action,
+        "tracking_lower_bound": float(tracking_lb),
+        "tradeoff_lower_bound": float(tradeoff_lb),
+        "optimal_info_rate": float(optimal_rate),
+        "regret_lower_bound": float(lower_bound),
+        "per_period_lower_bound": float(lower_bound / horizon),
+        "one_step_delay_floor": float(gamma * (0.5 + (horizon - 1) * kappa)),
+    }
+
+
+def simulate_identification(
+    theta: float = .35,
+    delta: float = .05,
+    repeats: int = 40_000,
+    seed: int = 2026092404,
+) -> dict:
     """Stopped deep-two-sided likelihood-ratio test, using raw potential normals.
 
     Quote both deep sides while |log(dP_bad/dP_good)| < log(2/delta),
@@ -229,7 +447,44 @@ def simulate_identification(theta: float = .35, delta: float = .05, repeats: int
         kl_compensator = counts * quote_row["kl_bad_good"]
         reward_mean = quote_row["reward_bad"] if regime == 1 else quote_row["reward_good"]
         pnl_compensator = counts * reward_mean
-        result = {"regime": regime, "repeats": repeats, "error_rate": rate, "error_se": math.sqrt(rate * (1 - rate) / repeats), "mean_quoted_periods": float(np.mean(counts)), "mean_submitted_sides": float(2 * np.mean(counts)), "horizon_censoring_rate": float(np.mean(~stopped)), "mean_log_likelihood_ratio": float(np.mean(actual_llr)), "expected_kl_from_counts": float(np.mean(kl_compensator)), "kl_martingale_se": float(np.std(actual_llr - kl_compensator, ddof=1) / math.sqrt(repeats)), "mean_pnl": float(np.mean(pnl)), "pnl_se": float(np.std(pnl, ddof=1) / math.sqrt(repeats)), "expected_pnl_from_counts": float(np.mean(pnl_compensator)), "pnl_martingale_se": float(np.std(pnl - pnl_compensator, ddof=1) / math.sqrt(repeats))}
-        result["expected_regret_from_counts"] = float(-np.mean(pnl_compensator)) if regime == 1 else float(horizon * constants["optimal_good_reward"] - np.mean(pnl_compensator))
+        result = {
+            "regime": regime,
+            "repeats": repeats,
+            "error_rate": rate,
+            "error_se": math.sqrt(rate * (1 - rate) / repeats),
+            "mean_quoted_periods": float(np.mean(counts)),
+            "mean_submitted_sides": float(2 * np.mean(counts)),
+            "horizon_censoring_rate": float(np.mean(~stopped)),
+            "mean_log_likelihood_ratio": float(np.mean(actual_llr)),
+            "expected_kl_from_counts": float(np.mean(kl_compensator)),
+            "kl_martingale_se": float(np.std(actual_llr - kl_compensator, ddof=1) / math.sqrt(repeats)),
+            "mean_pnl": float(np.mean(pnl)),
+            "pnl_se": float(np.std(pnl, ddof=1) / math.sqrt(repeats)),
+            "expected_pnl_from_counts": float(np.mean(pnl_compensator)),
+            "pnl_martingale_se": float(np.std(pnl - pnl_compensator, ddof=1) / math.sqrt(repeats)),
+        }
+        result["expected_regret_from_counts"] = (
+            float(-np.mean(pnl_compensator))
+            if regime == 1
+            else float(horizon * constants["optimal_good_reward"] - np.mean(pnl_compensator))
+        )
         outcomes.append(result)
-    return {"policy": "Quote both deep sides until the log-likelihood-ratio hits +/-log(2/delta), then abstain; classify at the fixed horizon", "theta": theta, "delta": delta, "seed": seed, "boundary": boundary, "horizon_opportunities": horizon, "affinity": affinity, "risk_bound_formula": "exp(-boundary) + affinity**horizon", "risk_bound_numerical": math.exp(-boundary) + affinity ** horizon, "scope_note": "An identification experiment, not a proposed profit-maximising policy. Risk formula is analytic; numeric affinity is quadrature, not a certificate.", "environments": outcomes}
+    return {
+        "policy": (
+            "Quote both deep sides until the log-likelihood-ratio hits "
+            "+/-log(2/delta), then abstain; classify at the fixed horizon"
+        ),
+        "theta": theta,
+        "delta": delta,
+        "seed": seed,
+        "boundary": boundary,
+        "horizon_opportunities": horizon,
+        "affinity": affinity,
+        "risk_bound_formula": "exp(-boundary) + affinity**horizon",
+        "risk_bound_numerical": math.exp(-boundary) + affinity ** horizon,
+        "scope_note": (
+            "An identification experiment, not a proposed profit-maximising policy. "
+            "Risk formula is analytic; numeric affinity is quadrature, not a certificate."
+        ),
+        "environments": outcomes,
+    }
