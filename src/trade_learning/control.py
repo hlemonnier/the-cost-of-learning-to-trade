@@ -18,7 +18,7 @@ import time
 
 import numpy as np
 from scipy import sparse
-from scipy.special import log_ndtr, logsumexp, ndtri, roots_hermitenorm
+from scipy.special import log_ndtr, logsumexp, ndtr, ndtri, roots_hermitenorm
 
 from .model import ACTIONS, CP, CT, DEPTH, H, K, LAMBDA, MU, SIGMA, admissible, fill_probability
 from .numerics import (CONTROL_FORMAT_VERSION, stable_argmax, numerical_contract,
@@ -27,6 +27,32 @@ from .numerics import (CONTROL_FORMAT_VERSION, stable_argmax, numerical_contract
 
 
 MODES = frozenset(("active", "noinfo", "independent", "taker", "full"))
+BELIEF_GRIDS = frozenset(("chebyshev", "uniform"))
+
+
+def make_belief_grid(belief_points, grid="chebyshev", mode="active"):
+    """Construct a strictly increasing [0, 1] belief grid.
+
+    Chebyshev-Lobatto nodes cluster quadratically near 0 and 1, resolving
+    stationary boundary regions [kappa, 1 - kappa] without uniform grid blowup.
+    """
+    if mode == "full":
+        return np.array([0.0, 1.0], dtype=np.float64)
+    if grid not in BELIEF_GRIDS:
+        raise ValueError(f"Unknown belief grid {grid!r}; expected one of {sorted(BELIEF_GRIDS)}")
+    if (isinstance(belief_points, (bool, np.bool_))
+            or not isinstance(belief_points, (int, np.integer))
+            or belief_points < 2):
+        raise ValueError("belief_points must be an integer >= 2")
+    n = int(belief_points)
+    if grid == "uniform":
+        return np.linspace(0.0, 1.0, n, dtype=np.float64)
+    nodes = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, n, dtype=np.float64)))
+    nodes[0] = 0.0
+    nodes[-1] = 1.0
+    if n % 2 == 1:
+        nodes[n // 2] = 0.5
+    return nodes
 
 
 @dataclass
@@ -42,9 +68,39 @@ class ControlSolution:
     q_values: np.ndarray
     metadata: dict
     artifact: dict | None = None
+    belief_grid: str = "chebyshev"
+    turnpike_horizon: int | None = None
+    turnpike_gain: float = 0.0
 
     def save(self, path):
         save_control(path, self)
+
+    @property
+    def stored_horizon(self):
+        return int(self.values.shape[0] - 1)
+
+    def value_at(self, remaining):
+        """Return V[remaining], reconstructing shifted turnpike horizons when compressed."""
+        if not isinstance(remaining, (int, np.integer)) or not 0 <= remaining <= self.horizon:
+            raise ValueError("remaining must lie in 0..horizon")
+        if remaining <= self.stored_horizon:
+            return self.values[remaining]
+        return self.values[self.stored_horizon] + (remaining - self.stored_horizon) * self.turnpike_gain
+
+    def q_at(self, remaining):
+        """Return Q[remaining], reconstructing shifted turnpike horizons when compressed."""
+        if not isinstance(remaining, (int, np.integer)) or not 1 <= remaining <= self.horizon:
+            raise ValueError("remaining must lie in 1..horizon")
+        if remaining <= self.stored_horizon:
+            return self.q_values[remaining]
+        shift = (remaining - self.stored_horizon) * self.turnpike_gain
+        base = self.q_values[self.stored_horizon]
+        return np.where(np.isneginf(base), -np.inf, base + shift)
+
+    def initial_value(self, q=0, x=0, belief=0.5):
+        """Interpolate V[horizon](q, x, belief)."""
+        v = self.value_at(self.horizon)[q + self.qmax, x + 1]
+        return float(np.interp(belief, self.beliefs, v))
 
 
 def _observation_log_outcomes(x, action, theta, nodes):
@@ -76,9 +132,60 @@ def _observation_outcomes(x, action, theta, nodes):
         yield dq, np.exp(log_lm), np.exp(log_lp)
 
 
+def _both_fill_probability(x, bid_depth, ask_depth, theta, nodes, weights):
+    """Exact scalar unconditional P(F_bid=1, F_ask=1 | x, depths, theta)."""
+    p_bid = float(fill_probability(x, 1, bid_depth))
+    p_ask = float(fill_probability(x, -1, ask_depth))
+    if theta == 0.0:
+        return p_bid * p_ask
+    a_bid = float(ndtri(p_bid))
+    a_ask = float(ndtri(p_ask))
+    scale = np.sqrt(1.0 - theta * theta)
+    # Sign-invariant under H -> -H by symmetry z -> -z of standard normal.
+    prob = ndtr((a_bid - theta * nodes) / scale) * ndtr((a_ask + theta * nodes) / scale)
+    return float(np.clip(np.dot(weights, prob), 0.0, min(p_bid, p_ask)))
+
+
+def _scalar_dq_outcomes(x, action, theta, nodes, weights):
+    """Exact unconditional (dq, prob) pairs for non-active modes (no belief dependence)."""
+    if action == 0:
+        return ((0, 1.0),)
+    if action >= 9:
+        return ((1 if action == 9 else -1, 1.0),)
+    bid_depth, ask_depth = int(ACTIONS[action, 0]), int(ACTIONS[action, 1])
+    if bid_depth >= 0 and ask_depth >= 0:
+        p_bid = float(fill_probability(x, 1, bid_depth))
+        p_ask = float(fill_probability(x, -1, ask_depth))
+        p_both = _both_fill_probability(x, bid_depth, ask_depth, theta, nodes, weights)
+        return (
+            (0, max(0.0, 1.0 - p_bid - p_ask + 2.0 * p_both)),
+            (1, max(0.0, p_bid - p_both)),
+            (-1, max(0.0, p_ask - p_both)),
+        )
+    if bid_depth >= 0:
+        p = float(fill_probability(x, 1, bid_depth))
+        return ((0, 1.0 - p), (1, p))
+    p = float(fill_probability(x, -1, ask_depth))
+    return ((0, 1.0 - p), (-1, p))
+
+
+def _interpolate_belief_targets(beliefs, target, mass):
+    """Build sparse CSR transition on any strictly increasing [0, 1] belief grid."""
+    count = len(beliefs)
+    clipped = np.clip(target, beliefs[0], beliefs[-1])
+    high = np.clip(np.searchsorted(beliefs, clipped, side="right"), 1, count - 1)
+    low = high - 1
+    upper = (clipped - beliefs[low]) / (beliefs[high] - beliefs[low])
+    rows = np.broadcast_to(np.arange(count)[:, None], mass.shape).ravel()
+    cols = np.concatenate((low.ravel(), high.ravel()))
+    data = np.concatenate(((mass * (1.0 - upper)).ravel(), (mass * upper).ravel()))
+    kernel = sparse.coo_matrix((data, (np.tile(rows, 2), cols)), shape=(count, count)).tocsr()
+    kernel.eliminate_zeros()
+    return kernel
+
+
 def _belief_kernel(beliefs, kappa, log_lm, log_lp, weights, active):
     """Sparse outcome-weighted transition on belief; rows need not sum to one."""
-    count = len(beliefs)
     b = beliefs[:, None]
     lm = np.exp(log_lm)[None, :]
     lp = np.exp(log_lp)[None, :]
@@ -96,16 +203,7 @@ def _belief_kernel(beliefs, kappa, log_lm, log_lp, weights, active):
     else:
         target = np.clip(kappa + (1 - 2 * kappa) * b, 0, 1)
         mass = (mixture @ weights)[:, None]
-    position = target*(count-1)
-    low = np.floor(position).astype(np.int64)
-    high = np.minimum(low+1, count-1)
-    upper = position-low
-    rows = np.broadcast_to(np.arange(count)[:, None], mass.shape).ravel()
-    cols = np.concatenate((low.ravel(), high.ravel()))
-    data = np.concatenate(((mass*(1-upper)).ravel(), (mass*upper).ravel()))
-    kernel = sparse.coo_matrix((data, (np.tile(rows, 2), cols)), shape=(count, count)).tocsr()
-    kernel.eliminate_zeros()
-    return kernel
+    return _interpolate_belief_targets(beliefs, target, mass)
 
 
 def _expected_rewards(theta, qmax, beliefs, valid):
@@ -138,48 +236,71 @@ def _build_operator(theta, kappa, qmax, beliefs, quadrature_points, mode):
     """Kernel acts on V averaged over next signal, avoiding threefold duplication."""
     started = time.perf_counter()
     effective_theta = 0.0 if mode == "independent" else theta
-    nodes, weights = roots_hermitenorm(quadrature_points)
-    weights = weights/np.sqrt(2*np.pi)
+    # Non-active modes only need a scalar 1D both-fill probability integral.
+    effective_quad = quadrature_points if mode == "active" else min(int(quadrature_points), 31)
+    nodes, weights = roots_hermitenorm(effective_quad)
+    weights = weights / np.sqrt(2 * np.pi)
     nb = len(beliefs)
-    nq = 2*qmax+1
-    valid = admissible(np.arange(-qmax, qmax+1), qmax).copy()
+    nq = 2 * qmax + 1
+    valid = admissible(np.arange(-qmax, qmax + 1), qmax).copy()
     if mode == "taker":
         valid[:, 1:9] = False
     rewards = _expected_rewards(effective_theta, qmax, beliefs, valid)
     row_pieces, col_pieces, data_pieces = [], [], []
-    for xi, x in enumerate((-1, 0, 1)):
-        for action in range(11):
-            qs = np.flatnonzero(valid[:, action])
-            if not len(qs):
-                continue
-            for dq, log_lm, log_lp in _observation_log_outcomes(x, action, effective_theta, nodes):
-                kernel = _belief_kernel(beliefs, kappa, log_lm, log_lp, weights, mode == "active")
-                coo = kernel.tocoo()
-                for qi in qs:
-                    qj = qi+dq
-                    if not 0 <= qj < nq:
-                        raise AssertionError("Admissibility mask admitted unsafe fill outcome")
-                    row_pieces.append((qi*3+xi)*nb*11+coo.row*11+action)
-                    col_pieces.append((qj*3+xi)*nb+coo.col)
-                    data_pieces.append(coo.data)
-    nstate = nq*3*nb
+    if mode == "active":
+        for xi, x in enumerate((-1, 0, 1)):
+            for action in range(11):
+                qs = np.flatnonzero(valid[:, action])
+                if not len(qs):
+                    continue
+                for dq, log_lm, log_lp in _observation_log_outcomes(x, action, effective_theta, nodes):
+                    kernel = _belief_kernel(beliefs, kappa, log_lm, log_lp, weights, True)
+                    coo = kernel.tocoo()
+                    for qi in qs:
+                        qj = qi + dq
+                        if not 0 <= qj < nq:
+                            raise AssertionError("Admissibility mask admitted unsafe fill outcome")
+                        row_pieces.append((qi * 3 + xi) * nb * 11 + coo.row * 11 + action)
+                        col_pieces.append((qj * 3 + xi) * nb + coo.col)
+                        data_pieces.append(coo.data)
+    else:
+        target = np.clip(kappa + (1.0 - 2.0 * kappa) * beliefs, 0.0, 1.0)[:, None]
+        pred_coo = _interpolate_belief_targets(beliefs, target, np.ones((nb, 1))).tocoo()
+        for xi, x in enumerate((-1, 0, 1)):
+            for action in range(11):
+                qs = np.flatnonzero(valid[:, action])
+                if not len(qs):
+                    continue
+                for dq, prob in _scalar_dq_outcomes(x, action, effective_theta, nodes, weights):
+                    if prob == 0.0:
+                        continue
+                    scaled = pred_coo.data * prob
+                    for qi in qs:
+                        qj = qi + dq
+                        if not 0 <= qj < nq:
+                            raise AssertionError("Admissibility mask admitted unsafe fill outcome")
+                        row_pieces.append((qi * 3 + xi) * nb * 11 + pred_coo.row * 11 + action)
+                        col_pieces.append((qj * 3 + xi) * nb + pred_coo.col)
+                        data_pieces.append(scaled)
+    nstate = nq * 3 * nb
     transition = sparse.coo_matrix(
         (np.concatenate(data_pieces), (np.concatenate(row_pieces), np.concatenate(col_pieces))),
-        shape=(nstate*11, nstate), dtype=np.float64,
+        shape=(nstate * 11, nstate), dtype=np.float64,
     ).tocsr()
     transition.eliminate_zeros()
     mass = np.asarray(transition.sum(axis=1)).reshape(nq, 3, nb, 11)
     expected_mass = np.broadcast_to(valid[:, None, None, :], mass.shape)
-    mass_error = float(np.max(np.abs(mass-expected_mass)))
+    mass_error = float(np.max(np.abs(mass - expected_mass)))
     if mass_error > 1e-11:
         raise ArithmeticError(f"Transition kernel mass error {mass_error:g}")
     return transition, rewards, {
-        "operator_build_seconds": time.perf_counter()-started,
+        "operator_build_seconds": time.perf_counter() - started,
         "transition_nonzeros": int(transition.nnz),
-        "transition_storage_bytes": int(transition.data.nbytes+transition.indices.nbytes
-                                        +transition.indptr.nbytes),
+        "transition_storage_bytes": int(transition.data.nbytes + transition.indices.nbytes
+                                        + transition.indptr.nbytes),
         "max_transition_mass_error": mass_error,
         "effective_planning_theta": effective_theta,
+        "effective_quadrature_points": effective_quad,
     }
 
 
@@ -189,15 +310,31 @@ def _bellman_step(transition, rewards, continuation):
     return rewards+(transition @ expected_next_signal.ravel()).reshape(rewards.shape)
 
 
-def solve_control(theta, kappa, horizon, qmax, belief_points, quadrature_points, mode="active"):
+def solve_control(
+    theta,
+    kappa,
+    horizon,
+    qmax,
+    belief_points,
+    quadrature_points,
+    mode="active",
+    *,
+    belief_grid="chebyshev",
+    turnpike_tol=None,
+):
     """Solve the declared finite-horizon approximate Bellman problem.
 
     q_values[n,q+qmax,x+1,bindex,a] uses periods remaining n; invalid actions
     and the unused q_values[0] are -inf. Full mode always uses beliefs [0,1],
     interpreted as observed current regimes, with exact next-regime averaging.
+    When turnpike_tol is set (e.g. 1e-5), backward induction stops once
+    span(V_n - V_{n-1}) <= turnpike_tol and optimal actions match, storing only
+    the non-stationary terminal horizons plus the stationary average-reward gain.
     """
     if mode not in MODES:
         raise ValueError(f"Unknown control mode {mode!r}; expected one of {sorted(MODES)}")
+    if belief_grid not in BELIEF_GRIDS:
+        raise ValueError(f"Unknown belief grid {belief_grid!r}; expected one of {sorted(BELIEF_GRIDS)}")
     if not (np.isfinite(theta) and 0 <= theta < 1):
         raise ValueError("theta must lie in [0,1)")
     if not (np.isfinite(kappa) and 0 <= kappa <= 1):
@@ -207,29 +344,59 @@ def solve_control(theta, kappa, horizon, qmax, belief_points, quadrature_points,
                                   ("quadrature_points", quadrature_points, 1)):
         if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or value < minimum:
             raise ValueError(f"{name} must be an integer >= {minimum}")
+    if turnpike_tol is not None:
+        if isinstance(turnpike_tol, (bool, np.bool_)) or not np.isfinite(turnpike_tol) or turnpike_tol <= 0:
+            raise ValueError("turnpike_tol must be a positive finite float or None")
     started = time.perf_counter()
-    beliefs = np.linspace(0, 1, 2 if mode == "full" else belief_points, dtype=np.float64)
-    shape = (horizon+1, 2*qmax+1, 3, len(beliefs))
+    effective_grid = "uniform" if mode == "full" else belief_grid
+    beliefs = make_belief_grid(belief_points, grid=effective_grid, mode=mode)
+    shape = (horizon + 1, 2 * qmax + 1, 3, len(beliefs))
     values = np.empty(shape, dtype=np.float64)
     q_values = np.full((*shape, 11), -np.inf, dtype=np.float64)
-    values[0] = -(H+CT)*np.abs(np.arange(-qmax, qmax+1))[:, None, None]
+    values[0] = -(H + CT) * np.abs(np.arange(-qmax, qmax + 1))[:, None, None]
     transition, rewards, metadata = _build_operator(theta, kappa, qmax, beliefs, quadrature_points, mode)
-    for remaining in range(1, horizon+1):
-        q_values[remaining] = _bellman_step(transition, rewards, values[remaining-1])
+    turnpike_horizon = None
+    turnpike_gain = 0.0
+    prev_chosen = None
+    stored_horizon = int(horizon)
+    for remaining in range(1, horizon + 1):
+        q_values[remaining] = _bellman_step(transition, rewards, values[remaining - 1])
         chosen = stable_argmax(q_values[remaining])
         values[remaining] = np.take_along_axis(q_values[remaining], chosen[..., None], -1)[..., 0]
+        if turnpike_tol is not None and remaining >= 2:
+            delta = values[remaining] - values[remaining - 1]
+            span = float(np.max(delta) - np.min(delta))
+            if span <= turnpike_tol and np.array_equal(chosen, prev_chosen):
+                turnpike_horizon = int(remaining)
+                turnpike_gain = 0.5 * float(np.max(delta) + np.min(delta))
+                stored_horizon = turnpike_horizon
+                values = np.ascontiguousarray(values[: stored_horizon + 1])
+                q_values = np.ascontiguousarray(q_values[: stored_horizon + 1])
+                break
+        prev_chosen = chosen
+    grid_desc = "Chebyshev-Lobatto" if effective_grid == "chebyshev" else "uniform"
     metadata.update({
-        "solve_seconds": time.perf_counter()-started,
-        "table_storage_bytes": int(values.nbytes+q_values.nbytes+beliefs.nbytes),
-        "approximation": "Gauss-Hermite continuation integration; uniform linear belief interpolation",
+        "solve_seconds": time.perf_counter() - started,
+        "table_storage_bytes": int(values.nbytes + q_values.nbytes + beliefs.nbytes),
+        "approximation": f"Gauss-Hermite continuation integration; {grid_desc} linear belief interpolation",
+        "belief_grid": effective_grid,
         "reward_integration": "analytic expected marked-wealth increment",
         "tie_breaking": numerical_contract(),
         "requested_belief_points": int(belief_points),
-        "noinfo_semantics": "prediction-only belief in planning; runtime filtering external",
+        "stored_horizon": stored_horizon,
+        "turnpike_tol": None if turnpike_tol is None else float(turnpike_tol),
+        "turnpike_horizon": turnpike_horizon,
+        "turnpike_gain": float(turnpike_gain),
+        "noinfo_semantics": "prediction-only belief in planning; scalar unconditional fill quadrature",
         "full_semantics": "current regime observed, next regime averaged; no future innovation access",
     })
-    return ControlSolution(float(theta), float(kappa), int(horizon), int(qmax),
-                           int(quadrature_points), mode, beliefs, values, q_values, metadata)
+    return ControlSolution(
+        float(theta), float(kappa), int(horizon), int(qmax), int(quadrature_points),
+        mode, beliefs, values, q_values, metadata,
+        belief_grid=effective_grid,
+        turnpike_horizon=turnpike_horizon,
+        turnpike_gain=float(turnpike_gain),
+    )
 
 
 def feedback_suppressed_q(solution, remaining):
@@ -240,7 +407,7 @@ def feedback_suppressed_q(solution, remaining):
         raise ValueError("remaining must identify a positive solved horizon")
     transition, rewards, _ = _build_operator(solution.theta, solution.kappa, solution.qmax,
                                              solution.beliefs, solution.quadrature_points, "noinfo")
-    return _bellman_step(transition, rewards, solution.values[remaining-1])
+    return _bellman_step(transition, rewards, solution.value_at(remaining - 1))
 
 
 class CacheIntegrityError(ValueError):
@@ -248,18 +415,37 @@ class CacheIntegrityError(ValueError):
 
 
 def _specification(solution):
-    return {'theta': solution.theta, 'kappa': solution.kappa, 'horizon': solution.horizon,
-            'qmax': solution.qmax, 'mode': solution.mode,
-            'belief_points': solution.metadata.get('requested_belief_points', len(solution.beliefs)),
-            'quadrature_points': solution.quadrature_points}
+    spec = {
+        'theta': solution.theta,
+        'kappa': solution.kappa,
+        'horizon': solution.horizon,
+        'qmax': solution.qmax,
+        'mode': solution.mode,
+        'belief_points': solution.metadata.get('requested_belief_points', len(solution.beliefs)),
+        'quadrature_points': solution.quadrature_points,
+        'belief_grid': 'uniform' if solution.mode == 'full' else solution.belief_grid,
+        'turnpike_tol': solution.metadata.get('turnpike_tol'),
+    }
+    return spec
 
 
 def _checked_mask(specification):
-    if set(specification) != {'theta', 'kappa', 'horizon', 'qmax', 'mode',
-                              'belief_points', 'quadrature_points'}:
+    required = {
+        'theta', 'kappa', 'horizon', 'qmax', 'mode',
+        'belief_points', 'quadrature_points', 'belief_grid', 'turnpike_tol',
+    }
+    if set(specification) != required:
         raise CacheIntegrityError('Unexpected control specification fields')
     if specification['mode'] not in MODES:
         raise CacheIntegrityError('Unknown control mode')
+    if specification['belief_grid'] not in BELIEF_GRIDS:
+        raise CacheIntegrityError('Unknown belief grid')
+    if specification['mode'] == 'full' and specification['belief_grid'] != 'uniform':
+        raise CacheIntegrityError('Full mode requires uniform 2-point endpoints')
+    turnpike_tol = specification['turnpike_tol']
+    if turnpike_tol is not None:
+        if type(turnpike_tol) not in (int, float) or not np.isfinite(turnpike_tol) or turnpike_tol <= 0:
+            raise CacheIntegrityError('Invalid specification turnpike_tol')
     for name, minimum in (('horizon', 0), ('qmax', 1), ('belief_points', 2), ('quadrature_points', 1)):
         value = specification[name]
         if type(value) is not int or value < minimum:
@@ -270,30 +456,36 @@ def _checked_mask(specification):
         if type(value) not in (int, float) or not np.isfinite(value) or value < 0 or out_of_range:
             raise CacheIntegrityError(f'Invalid specification {name}')
     qmax = specification['qmax']
-    mask = admissible(np.arange(-qmax, qmax+1), qmax).copy()
+    mask = admissible(np.arange(-qmax, qmax + 1), qmax).copy()
     if specification['mode'] == 'taker':
         mask[:, 1:9] = False
     return mask
 
 
-def _check_arrays(specification, arrays):
+def _check_arrays(specification, arrays, stored_horizon=None):
     valid = _checked_mask(specification)
     nb = 2 if specification['mode'] == 'full' else specification['belief_points']
-    shape = (specification['horizon']+1, 2*specification['qmax']+1, 3, nb)
+    horizon = specification['horizon'] if stored_horizon is None else stored_horizon
+    if type(horizon) is not int or not 0 <= horizon <= specification['horizon']:
+        raise CacheIntegrityError('Invalid stored horizon')
+    if specification['turnpike_tol'] is None and horizon != specification['horizon']:
+        raise CacheIntegrityError('Unexpected horizon truncation without turnpike compression')
+    shape = (horizon + 1, 2 * specification['qmax'] + 1, 3, nb)
     shapes = {'beliefs': (nb,), 'values': shape, 'q_values': (*shape, 11)}
     for name, array in arrays.items():
         if array.shape != shapes[name] or array.dtype != np.dtype('float64') or not array.flags.c_contiguous:
             raise CacheIntegrityError(f'{name}: incorrect shape, dtype, or memory layout')
-    if not np.array_equal(arrays['beliefs'], np.linspace(0., 1., nb)):
-        raise CacheIntegrityError('Beliefs must equal the declared uniform [0,1] grid')
+    expected_grid = make_belief_grid(nb, grid=specification['belief_grid'], mode=specification['mode'])
+    if not np.array_equal(arrays['beliefs'], expected_grid):
+        raise CacheIntegrityError('Beliefs must equal the declared [0,1] grid')
     if not np.all(np.isneginf(arrays['q_values'][0])):
         raise CacheIntegrityError('Terminal Q rows must contain only -infinity')
-    terminal = -(H+CT)*np.abs(np.arange(-specification['qmax'], specification['qmax']+1))[:, None, None]
+    terminal = -(H + CT) * np.abs(np.arange(-specification['qmax'], specification['qmax'] + 1))[:, None, None]
     if not np.array_equal(arrays['values'][0], np.broadcast_to(terminal, shape[1:])):
         raise CacheIntegrityError('Incorrect terminal liquidation values')
     mask = np.broadcast_to(valid[:, None, None, :], shapes['q_values'][1:])
     # Bounded per-horizon working memory, even for large memory-mapped tables.
-    for n in range(1, specification['horizon']+1):
+    for n in range(1, horizon + 1):
         q = arrays['q_values'][n]
         if not np.all(np.isfinite(q[mask])) or not np.all(np.isneginf(q[~mask])):
             raise CacheIntegrityError(f'Q legality/finite/sentinel structure failed at horizon {n}')
@@ -319,7 +511,7 @@ def save_control(path, solution, *, metadata_name='metadata.json', specification
     if spec != _specification(solution):
         raise CacheIntegrityError('Save specification does not match solved settings')
     arrays = {name: getattr(solution, name) for name in ('beliefs', 'values', 'q_values')}
-    mask_hash = _check_arrays(spec, arrays)
+    mask_hash = _check_arrays(spec, arrays, stored_horizon=solution.stored_horizon)
     record = {'format_version': CONTROL_FORMAT_VERSION, 'specification': spec,
               'key': control_key(spec), 'numerical_contract': numerical_contract(),
               'source': source_fingerprint(), 'build': build_fingerprint(),
@@ -329,12 +521,12 @@ def save_control(path, solution, *, metadata_name='metadata.json', specification
     temporary = Path(tempfile.mkdtemp(prefix=f'.{path.name}-', dir=path.parent))
     try:
         for name, array in arrays.items():
-            target = temporary/f'{name}.npy'
+            target = temporary / f'{name}.npy'
             np.save(target, array, allow_pickle=False)
             record['arrays'][name] = {'shape': list(array.shape), 'dtype': array.dtype.str,
                                      'bytes': target.stat().st_size, 'sha256': file_sha256(target)}
         record['artifact_sha256'] = artifact_fingerprint(record)
-        (temporary/metadata_name).write_text(json.dumps(record, indent=2, allow_nan=False)+'\n')
+        (temporary / metadata_name).write_text(json.dumps(record, indent=2, allow_nan=False) + '\n')
         if path.exists():
             raise CacheIntegrityError(f'Artifact appeared during construction: {path}')
         os.rename(temporary, path)
@@ -350,7 +542,7 @@ def load_control(path, mmap_mode='r', *, metadata_name='metadata.json', expected
     if mmap_mode not in ('r', None):
         raise CacheIntegrityError('Control artifacts may only be loaded read-only')
     try:
-        record = json.loads((path/metadata_name).read_text())
+        record = json.loads((path / metadata_name).read_text())
         if record['format_version'] != CONTROL_FORMAT_VERSION:
             raise CacheIntegrityError('Unsupported/stale control-table format')
         spec = record['specification']
@@ -369,7 +561,7 @@ def load_control(path, mmap_mode='r', *, metadata_name='metadata.json', expected
             raise CacheIntegrityError('Missing or unexpected array declarations')
         arrays = {}
         for name, declared in record['arrays'].items():
-            file = path/f'{name}.npy'
+            file = path / f'{name}.npy'
             if file.stat().st_size != declared['bytes'] or file_sha256(file) != declared['sha256']:
                 raise CacheIntegrityError(f'{name}: byte digest or size mismatch')
             array = np.load(file, mmap_mode=mmap_mode, allow_pickle=False)
@@ -377,10 +569,22 @@ def load_control(path, mmap_mode='r', *, metadata_name='metadata.json', expected
                 raise CacheIntegrityError(f'{name}: array/header metadata mismatch')
             array.setflags(write=False)
             arrays[name] = array
-        if _check_arrays(spec, arrays) != record['admissibility_sha256']:
+        solver_meta = record['solver']
+        stored_horizon = solver_meta.get('stored_horizon', spec['horizon'])
+        if _check_arrays(spec, arrays, stored_horizon=stored_horizon) != record['admissibility_sha256']:
             raise CacheIntegrityError('Admissibility-mask digest mismatch')
-        args = {key: value for key, value in spec.items() if key != 'belief_points'}
-        return ControlSolution(**args, **arrays, metadata=record['solver'], artifact=record)
+        args = {
+            key: value for key, value in spec.items()
+            if key not in ('belief_points', 'turnpike_tol')
+        }
+        return ControlSolution(
+            **args,
+            **arrays,
+            metadata=solver_meta,
+            artifact=record,
+            turnpike_horizon=solver_meta.get('turnpike_horizon'),
+            turnpike_gain=float(solver_meta.get('turnpike_gain', 0.0)),
+        )
     except CacheIntegrityError:
         raise
     except (OSError, KeyError, TypeError, ValueError, IndexError) as exc:

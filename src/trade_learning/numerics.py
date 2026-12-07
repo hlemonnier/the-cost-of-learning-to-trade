@@ -16,7 +16,7 @@ import scipy
 
 
 TIE_ABSOLUTE_TOLERANCE = 1e-12
-CONTROL_FORMAT_VERSION = 2
+CONTROL_FORMAT_VERSION = 3
 
 
 def numerical_contract():
@@ -102,8 +102,10 @@ def build_fingerprint():
 def control_key(specification):
     # Source/build deliberately do not change the logical address: a stale entry
     # at this address must be rejected, rather than silently evaded and rebuilt.
-    return 'v2-'+canonical_hash({'specification': specification,
-                                'format_version': CONTROL_FORMAT_VERSION})[:24]
+    return f'v{CONTROL_FORMAT_VERSION}-' + canonical_hash({
+        'specification': specification,
+        'format_version': CONTROL_FORMAT_VERSION,
+    })[:24]
 
 
 def artifact_fingerprint(record):

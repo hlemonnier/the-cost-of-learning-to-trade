@@ -17,7 +17,7 @@
   "parameter_prior": "uniform over declared public 3x3 grid",
   "online_updates": "joint parameter/regime posterior within each episode only",
   "algorithm_selection": "fixed in advance; no final-data tuning",
-  "belief_points": 641,
-  "quadrature_points": 161,
-  "belief_overrides": {"0.65,0.002": 1281}
+  "belief_points": 321,
+  "quadrature_points": 81,
+  "belief_overrides": {}
 }

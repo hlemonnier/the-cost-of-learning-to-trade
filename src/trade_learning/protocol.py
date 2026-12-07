@@ -28,9 +28,9 @@ _FIXED_FULL = {
     "algorithm_selection": "fixed in advance; no final-data tuning",
 }
 _DEFAULT_NUMERICAL = {
-    "belief_points": 641,
-    "quadrature_points": 161,
-    "belief_overrides": {"0.65,0.002": 1281},
+    "belief_points": 321,
+    "quadrature_points": 81,
+    "belief_overrides": {},
 }
 _NUMERICAL_FIELDS = {"belief_points", "quadrature_points", "belief_overrides"}
 _INTEGER_FIELDS = {"version", "horizon", "qmax", "pilots", "pilot_episodes", "test_episodes", "master_seed"}

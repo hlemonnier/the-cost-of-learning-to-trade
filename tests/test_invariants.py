@@ -144,7 +144,7 @@ class TestModelConstantsAndAdmissibility(unittest.TestCase):
 class TestNumericalContractAndControl(unittest.TestCase):
     def test_tie_tolerance_and_stable_argmax(self):
         self.assertEqual(TIE_ABSOLUTE_TOLERANCE, 1e-12)
-        self.assertEqual(CONTROL_FORMAT_VERSION, 2)
+        self.assertEqual(CONTROL_FORMAT_VERSION, 3)
         contract = numerical_contract()
         self.assertEqual(contract["score_dtype"], "float64")
         self.assertEqual(contract["tie_absolute_tolerance"], 1e-12)
@@ -401,14 +401,14 @@ class TestProtocolAndConfigurationFailClosed(unittest.TestCase):
         validated = validate_configuration(self.raw)
         self.assertEqual(validated["master_seed"], 260924138)
         self.assertNotEqual(validated["master_seed"], RETIRED_MASTER_SEED)
-        self.assertEqual(validated["belief_points"], 641)
-        self.assertEqual(validated["quadrature_points"], 161)
-        self.assertEqual(validated["belief_overrides"], {"0.65,0.002": 1281})
+        self.assertEqual(validated["belief_points"], 321)
+        self.assertEqual(validated["quadrature_points"], 81)
+        self.assertEqual(validated["belief_overrides"], {})
 
         full = resolve_protocol(self.raw, "full")
         smoke = resolve_protocol(self.raw, "smoke")
         self.assertEqual(len(full["environments"]), 9)
-        self.assertEqual(full["belief_overrides"], {"0.65,0.002": 1281})
+        self.assertEqual(full["belief_overrides"], {})
         self.assertEqual(smoke["environments"], [[0.35, 0.02]])
         self.assertEqual(smoke["master_seed"], 260924136)
         self.assertEqual(smoke["belief_overrides"], {})

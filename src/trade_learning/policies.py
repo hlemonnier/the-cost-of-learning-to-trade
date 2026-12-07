@@ -32,18 +32,23 @@ class Table:
     q_values: np.ndarray
     beliefs: np.ndarray
     metadata: dict
+    horizon: int | None = None
+    turnpike_horizon: int | None = None
+    turnpike_gain: float = 0.0
 
 
 class TableBank:
     """Disk-backed tables computed identically for every public support point."""
 
     def __init__(self, directory, horizon, qmax, belief_points, quadrature_points,
-                 belief_overrides=None):
+                 belief_overrides=None, *, belief_grid='chebyshev', turnpike_tol=1e-5):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.horizon, self.qmax = horizon, qmax
         self.belief_points, self.quadrature_points = belief_points, quadrature_points
         self.belief_overrides = dict(belief_overrides or {})
+        self.belief_grid = belief_grid
+        self.turnpike_tol = turnpike_tol
         self.tables = {}
         self._fingerprints = {}
         self.computation = []
@@ -53,10 +58,13 @@ class TableBank:
         points = self.belief_points
         if mode in {'active', 'noinfo'}:
             points = self.belief_overrides.get(f'{theta:g},{kappa:g}', points)
+        effective_grid = 'uniform' if mode == 'full' else self.belief_grid
         signature = dict(theta=float(theta), kappa=float(kappa), mode=mode,
                          horizon=self.horizon, qmax=self.qmax,
                          belief_points=points,
-                         quadrature_points=self.quadrature_points)
+                         quadrature_points=self.quadrature_points,
+                         belief_grid=effective_grid,
+                         turnpike_tol=self.turnpike_tol)
         key = control_key(signature)
         if key in self.tables:
             return self.tables[key]
@@ -67,7 +75,14 @@ class TableBank:
             del solution
         solution = load_control(path, metadata_name='complete.json', expected_specification=signature)
         metadata = {**signature, **deepcopy(solution.artifact)}
-        result = Table(solution.q_values, solution.beliefs, metadata)
+        result = Table(
+            solution.q_values,
+            solution.beliefs,
+            metadata,
+            horizon=solution.horizon,
+            turnpike_horizon=solution.turnpike_horizon,
+            turnpike_gain=solution.turnpike_gain,
+        )
         self.tables[key] = result
         self._fingerprints[key] = manifest_fingerprint(solution.artifact)
         self.computation.append(metadata)
@@ -95,17 +110,22 @@ class TableBank:
 def interpolate_scores(table, remaining, inventory, signal, beliefs, qmax):
     """Interpolates finite action values; legality is imposed by the public mask."""
     grid = table.beliefs
-    if not isinstance(remaining, (int, np.integer)) or not 1 <= remaining < table.q_values.shape[0]:
+    stored = table.q_values.shape[0] - 1
+    max_horizon = getattr(table, 'horizon', None)
+    max_horizon = stored if max_horizon is None else int(max_horizon)
+    if not isinstance(remaining, (int, np.integer)) or not 1 <= remaining <= max_horizon:
         raise ValueError('remaining must identify a positive solved horizon')
+    eff_remaining = min(int(remaining), stored)
+    shift = (int(remaining) - eff_remaining) * float(getattr(table, 'turnpike_gain', 0.0))
     beliefs = np.asarray(beliefs)
     if not np.all(np.isfinite(beliefs)):
         raise ValueError('Beliefs must be finite')
     beliefs = np.clip(beliefs, grid[0], grid[-1])
-    upper = np.clip(np.searchsorted(grid, beliefs, side='right'), 1, len(grid)-1)
-    lower = upper-1
-    frac = (beliefs-grid[lower])/(grid[upper]-grid[lower])
-    low = table.q_values[remaining, inventory+qmax, signal+1, lower, :]
-    high = table.q_values[remaining, inventory+qmax, signal+1, upper, :]
+    upper = np.clip(np.searchsorted(grid, beliefs, side='right'), 1, len(grid) - 1)
+    lower = upper - 1
+    frac = (beliefs - grid[lower]) / (grid[upper] - grid[lower])
+    low = table.q_values[eff_remaining, inventory + qmax, signal + 1, lower, :]
+    high = table.q_values[eff_remaining, inventory + qmax, signal + 1, upper, :]
     # 0 * -inf is undefined at endpoints. Invalid actions will be masked below.
     if np.any(np.isnan(low) | np.isposinf(low) | np.isnan(high) | np.isposinf(high)):
         raise ValueError('Invalid nonfinite interpolation score')
@@ -113,7 +133,7 @@ def interpolate_scores(table, remaining, inventory, signal, beliefs, qmax):
         raise ValueError('Action admissibility changes across belief interpolation endpoints')
     low = np.where(np.isneginf(low), 0., low)
     high = np.where(np.isneginf(high), 0., high)
-    return low+(high-low)*frac[:, None]
+    return low + (high - low) * frac[:, None] + shift
 
 
 class GridPolicy:
@@ -195,13 +215,26 @@ class FullInformationReference:
         self.starting_posterior_hash = 'privileged_reference'
 
     def choose(self, observation, current_regime):
-        remaining = observation.horizon-observation.t
-        if not 1 <= remaining < self.table.q_values.shape[0]:
+        remaining = observation.horizon - observation.t
+        stored = self.table.q_values.shape[0] - 1
+        max_horizon = getattr(self.table, 'horizon', None)
+        max_horizon = stored if max_horizon is None else int(max_horizon)
+        if not 1 <= remaining <= max_horizon:
             raise ValueError('remaining must identify a positive solved horizon')
+        eff_remaining = min(int(remaining), stored)
+        shift = (int(remaining) - eff_remaining) * float(getattr(self.table, 'turnpike_gain', 0.0))
         indices = (np.asarray(current_regime) > 0).astype(int)
-        scores = np.array(self.table.q_values[remaining,
-                          observation.inventory+self.bank.qmax,
-                          observation.signal+1, indices, :], copy=True)
+        scores = np.array(
+            self.table.q_values[
+                eff_remaining,
+                observation.inventory + self.bank.qmax,
+                observation.signal + 1,
+                indices,
+                :,
+            ],
+            copy=True,
+        )
+        scores = np.where(np.isneginf(scores), -np.inf, scores + shift)
         scores[~observation.admissible_actions] = -np.inf
         return stable_argmax(scores, observation.admissible_actions, axis=1).astype(np.int8)
 
