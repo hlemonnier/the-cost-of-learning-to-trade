@@ -164,23 +164,24 @@ class DayTape:
 
 
 def default_study_dates() -> dict[str, list[str]]:
-    """Ex-ante chronological split spanning late-2023 quiet and Jan-2024 ETF regimes.
+    """Ex-ante chronological split spanning Aug-2023 calm and $1B flash-crash regimes.
 
-    Split structure (24 contiguous calendar days, zero overlap, zero leakage):
-      * ``train`` (7 days): 2023-12-26 .. 2024-01-01 (year-end quiet / baseline flow)
-      * ``val``   (3 days): 2024-01-02 .. 2024-01-04 (pre-ETF positioning & Jan 3 flush)
-      * ``oos``  (14 days): 2024-01-05 .. 2024-01-18 (pre-ETF calm, Jan 9 SEC hack
-        whipsaw, Jan 10-11 Spot BTC ETF approval & launch sweeps, post-ETF cooldown)
-      * ``tardis_l2`` (3 days): 2024-01-01, 2024-02-01, 2024-03-01 (free 1st-of-month
-        5-level LOB snapshots with real exchange/local receive latency)
+    Split structure (11 contiguous calendar days, zero overlap, zero leakage):
+      * ``train`` (3 days): 2023-08-12 .. 2023-08-14 (low-vol mean-reverting calm)
+      * ``val``   (1 day):  2023-08-15 (pre-breakout validation freeze)
+      * ``oos``   (7 days): 2023-08-16 .. 2023-08-22 (pre-crash buildup, Aug 17-18
+        historic $1B crypto liquidation flash crash & toxic sweeps, and Aug 19-22
+        post-crash normalization — 21 OOS asset-days / 1.81M decision steps)
+      * ``tardis_l2`` (2 days): 2024-01-01, 2024-02-01 (free 1st-of-month 5-level
+        LOB snapshots with real exchange/local receive latency, 6 L2 asset-days)
     """
-    start = dt.date(2023, 12, 26)
-    days = [(start + dt.timedelta(days=i)).isoformat() for i in range(24)]
+    start = dt.date(2023, 8, 12)
+    days = [(start + dt.timedelta(days=i)).isoformat() for i in range(11)]
     return {
-        "train": days[:7],
-        "val": days[7:10],
-        "oos": days[10:],
-        "tardis_l2": ["2024-01-01", "2024-02-01", "2024-03-01"],
+        "train": days[:3],
+        "val": days[3:4],
+        "oos": days[4:],
+        "tardis_l2": ["2024-01-01", "2024-02-01"],
     }
 
 

@@ -466,23 +466,23 @@ def generate_figures(
             label=short_lbl.get(st, st),
             color=colors.get(st, "#333333"),
         )
-    if "2024-01-10" in dates_sorted:
-        etf_i = dates_sorted.index("2024-01-10")
-        ax1.axvline(etf_i, color="#7c3aed", linestyle=":", linewidth=1.2)
+    if "2023-08-17" in dates_sorted:
+        ev_i = dates_sorted.index("2023-08-17")
+        ax1.axvline(ev_i, color="#7c3aed", linestyle=":", linewidth=1.2)
         ax1.text(
-            etf_i + 0.15,
+            ev_i + 0.12,
             ax1.get_ylim()[0] * 0.15,
-            "Spot BTC ETF",
+            "Aug 17 Crash",
             fontsize=7.8,
             color="#7c3aed",
             rotation=90,
             va="bottom",
         )
     ax1.axhline(0.0, color="#111827", linestyle="--", linewidth=0.8)
-    tick_idx = x_d[:: max(1, len(x_d) // 6)]
+    tick_idx = x_d[:: max(1, len(x_d) // 7)]
     ax1.set_xticks(tick_idx)
     ax1.set_xticklabels([dates_sorted[i][5:] for i in tick_idx], rotation=25)
-    ax1.set_xlabel("OOS calendar date (2024)")
+    ax1.set_xlabel("OOS calendar date (2023)")
     ax1.set_ylabel("Cumulative equal-weight PnL (bps of capital)")
     ax1.set_title("Walk-Forward OOS Cumulative PnL (3-Asset Portfolio)")
     ax1.legend(frameon=False, fontsize=8.0, loc="best")
@@ -753,10 +753,26 @@ def run_study(
         flush=True,
     )
     with ThreadPoolExecutor(max_workers=max_download_workers) as pool:
-        for sym, dt_str, prov in pool.map(_load_binance_worker, bn_jobs):
+        for i_bn, (sym, dt_str, prov) in enumerate(
+            pool.map(_load_binance_worker, bn_jobs), 1
+        ):
             provenance["binance_um"][f"{sym}_{dt_str}"] = prov
-        for sym, dt_str, prov in pool.map(_load_tardis_worker, tardis_jobs):
+            if i_bn % 6 == 0 or i_bn == len(bn_jobs):
+                print(
+                    f"[market]   Binance {i_bn}/{len(bn_jobs)} verified "
+                    f"({time.perf_counter() - t_start:.1f}s)",
+                    flush=True,
+                )
+        for i_td, (sym, dt_str, prov) in enumerate(
+            pool.map(_load_tardis_worker, tardis_jobs), 1
+        ):
             provenance["tardis_l2"][f"{sym}_{dt_str}"] = prov
+            if i_td % 3 == 0 or i_td == len(tardis_jobs):
+                print(
+                    f"[market]   Tardis L2 {i_td}/{len(tardis_jobs)} loaded "
+                    f"({time.perf_counter() - t_start:.1f}s)",
+                    flush=True,
+                )
     print(
         f"[market] Phase 1/5 complete ({time.perf_counter() - t_start:.1f}s)",
         flush=True,
@@ -1093,18 +1109,18 @@ def run_study(
         out_path / "paired_contrasts.csv", index=False
     )
 
-    # Figures (include ETF approval day BTCUSDT intraday case study in full mode)
+    # Figures (include Aug 17 flash-crash BTCUSDT intraday case study in full mode)
     figures: list[str] = []
     if run_figures:
         case_study = None
         if (
             mode == "full"
             and "BTCUSDT" in calibrations
-            and "2024-01-10" in splits["oos"]
+            and "2023-08-17" in splits["oos"]
         ):
             case_study = _build_intraday_case_study(
                 "BTCUSDT",
-                "2024-01-10",
+                "2023-08-17",
                 calibrations["BTCUSDT"],
                 frozen_params,
                 base_cfg,
