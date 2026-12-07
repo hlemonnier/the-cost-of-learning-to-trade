@@ -17,7 +17,8 @@
 
 <p align="center">
   <a href="report/RESEARCH_REPORT.md">Unified Research Report</a> ·
-  <a href="docs/model_spec.md">Mathematical Specification</a> ·
+  <a href="docs/model_spec.md">Model Specification</a> ·
+  <a href="docs/mathematical_appendix.md">Mathematical Appendix</a> ·
   <a href="REPRODUCING.md">Reproduce Everything</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -121,8 +122,8 @@ See [REPRODUCING.md](REPRODUCING.md) for non-editable wheel installation, pinned
 | [src/trade_learning/market/](src/trade_learning/market/) | SHA-256 Binance Vision & Tardis L2 loader, causal latency/queue LOB replay, asymmetric toxicity HMM calibration, AS/CJ/EWMA-CJ/HMM strategies, Newey-West HAC metrics & plots |
 | [tests/](tests/) | Automated invariants, core upgrades, Bayes-adaptive math, zero-leakage market replay, and strict repo hygiene tests |
 | [results/](results/) | Verified benchmark JSON/CSV summaries and publication market microstructure figures |
-| [report/](report/) | [Unified Quant Research Report](report/RESEARCH_REPORT.md), [synthetic campaign report](report/MAIN_REPORT.md), LaTeX sources & mathematical notes |
-| [docs/model_spec.md](docs/model_spec.md) | Declarative mathematical specification of the controlled hidden-regime market |
+| [report/](report/) | [Unified Quant Research Report](report/RESEARCH_REPORT.md) |
+| [docs/](docs/) | [Model specification](docs/model_spec.md) and [mathematical proofs appendix](docs/mathematical_appendix.md) |
 | [verification/](verification/) | Standalone cold-cache pipeline, environment, theory, control, and mechanism verifiers |
 
 ## License & Citation

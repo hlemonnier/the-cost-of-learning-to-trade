@@ -1,6 +1,6 @@
 # Synthetic Market-Making Model Specification
 
-Mathematical specification of the single-asset hidden-regime market-making environment, observation boundary, accounting identities, control formulation, and evaluation design. All prices and fees are expressed in consistent synthetic price units.
+Mathematical specification of the single-asset hidden-regime market-making environment, observation boundary, accounting identities, control formulation, and evaluation design. All prices and fees are expressed in consistent synthetic price units. Complete proofs of sign-invariance, Bellman value-of-information dominance, and non-asymptotic stationary and switching-regime regret lower bounds appear in [mathematical_appendix.md](mathematical_appendix.md).
 
 ---
 

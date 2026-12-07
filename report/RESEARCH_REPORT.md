@@ -13,7 +13,7 @@ Four quantitative conclusions emerge:
 
 ## 1. The Core Desk Question: When Does Execution Feedback Pay for Itself?
 
-In a hidden-regime market with execution-return dependence $\rho_t$ (specified in [docs/model_spec.md](../docs/model_spec.md)), submitting a passive quote creates a dual-control trade-off: immediate expected payoff can be negative when adverse-selection belief $b_t = \Pr(H_t=+1 \mid \mathcal{I}_t)$ is high, yet refraining from quoting censors private fill observations and slows detection of a regime shift back to benign flow.
+In a hidden-regime market with execution-return dependence $\rho_t$ (specified in [docs/model_spec.md](../docs/model_spec.md), with complete proofs in [docs/mathematical_appendix.md](../docs/mathematical_appendix.md)), submitting a passive quote creates a dual-control trade-off: immediate expected payoff can be negative when adverse-selection belief $b_t = \Pr(H_t=+1 \mid \mathcal{I}_t)$ is high, yet refraining from quoting censors private fill observations and slows detection of a regime shift back to benign flow.
 
 Evaluating that trade-off requires separating genuine Value of Information (VOI) from two structural artifacts of the original synthetic benchmark (`results/core_benchmarks.json`):
 

@@ -83,13 +83,3 @@ python -m trade_learning.run --profile full \
   --out outputs/reproduction/full \
   --cache outputs/control_cache/reproduction_full
 ```
-
-## 5. Compiling Legacy LaTeX Papers (Optional)
-
-With [Tectonic](https://tectonic-typesetting.github.io/) installed:
-
-```bash
-cd report
-tectonic --untrusted --outdir ../outputs/reproduction/pdf Market_Making_Study.tex
-tectonic --untrusted --outdir ../outputs/reproduction/pdf Market_Making_Appendix.tex
-```
