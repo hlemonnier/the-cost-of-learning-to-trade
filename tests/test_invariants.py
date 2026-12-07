@@ -354,21 +354,43 @@ class TestControlCacheIntegrity(unittest.TestCase):
                 arr[idx] = val
 
             cases = [
-                ("byte_corruption", lambda d: mutate_array(d, "q_values", lambda a: set_item(a, (1, 2, 1, 4, 0), 0.12345)), False),
-                ("resigned_nan", lambda d: mutate_array(d, "q_values", lambda a: set_item(a, (1, 2, 1, 4, 0), np.nan)), True),
+                (
+                    "byte_corruption",
+                    lambda d: mutate_array(d, "q_values", lambda a: set_item(a, (1, 2, 1, 4, 0), 0.12345)),
+                    False,
+                ),
+                (
+                    "resigned_nan",
+                    lambda d: mutate_array(d, "q_values", lambda a: set_item(a, (1, 2, 1, 4, 0), np.nan)),
+                    True,
+                ),
                 ("wrong_dtype", lambda d: mutate_array(d, "q_values", lambda a: a.astype(np.float32)), True),
                 ("wrong_shape", lambda d: mutate_array(d, "q_values", lambda a: a[:-1]), True),
                 ("nonuniform_beliefs", lambda d: mutate_array(d, "beliefs", lambda a: set_item(a, 4, 0.5001)), True),
-                ("illegal_finite_q", lambda d: mutate_array(d, "q_values", lambda a: set_item(a, (1, 4, 1, 4, 9), 0.0)), True),
-                ("bellman_mismatch", lambda d: mutate_array(d, "values", lambda a: set_item(a, (2, 2, 1, 4), 1.0)), True),
+                (
+                    "illegal_finite_q",
+                    lambda d: mutate_array(d, "q_values", lambda a: set_item(a, (1, 4, 1, 4, 9), 0.0)),
+                    True,
+                ),
+                (
+                    "bellman_mismatch",
+                    lambda d: mutate_array(d, "values", lambda a: set_item(a, (2, 2, 1, 4), 1.0)),
+                    True,
+                ),
                 ("stale_source", lambda d: mutate_meta(d, lambda m: set_item(m["source"], "sha256", "0" * 64)), False),
                 ("stale_build", lambda d: mutate_meta(d, lambda m: set_item(m["build"], "sha256", "0" * 64)), False),
                 (
                     "stale_contract",
-                    lambda d: mutate_meta(d, lambda m: set_item(m["numerical_contract"], "tie_absolute_tolerance", 1e-4)),
+                    lambda d: mutate_meta(
+                        d, lambda m: set_item(m["numerical_contract"], "tie_absolute_tolerance", 1e-4)
+                    ),
                     False,
                 ),
-                ("settings_mismatch", lambda d: mutate_meta(d, lambda m: set_item(m["specification"], "theta", 0.15)), False),
+                (
+                    "settings_mismatch",
+                    lambda d: mutate_meta(d, lambda m: set_item(m["specification"], "theta", 0.15)),
+                    False,
+                ),
                 ("stale_format", lambda d: mutate_meta(d, lambda m: set_item(m, "format_version", 1)), False),
                 ("missing_metadata", lambda d: (d / "complete.json").unlink(), False),
                 ("missing_array", lambda d: (d / "values.npy").unlink(), False),
