@@ -24,10 +24,13 @@ from trade_learning.market.data import DayTape, make_synthetic_tape
 from trade_learning.market.frontier import (
     FRONTIER_MAKER_FEES_BPS,
     build_component_attribution_bridge,
+    build_m3_m4_reservation_schedules,
     classify_market_day_regime,
     evaluate_frontier_cell_from_rows,
     multi_regime_study_dates,
+    run_reservation_schedule,
 )
+from trade_learning.market.native import HAS_CPP_EXT
 from trade_learning.market.replay import (
     MarketSnapshot,
     PrivateExecutionFeedback,
@@ -487,3 +490,76 @@ def test_frontier_exact_fee_equivalence_monotonicity_and_regimes() -> None:
         cells, base_latency_ms=20, low_latency_ms=20
     )
     assert len(bridge) >= 1
+
+
+@pytest.mark.skipif(not HAS_CPP_EXT, reason="C++20 extension not compiled in this env")
+def test_m3_m4_cpp_reservation_schedule_parity() -> None:
+    """C++20 reservation-schedule replay for M3 and M4 must match Python < 1e-11."""
+    btc_tr, eth_tr = _make_lead_lag_pair(400, seed=71)
+    btc_te, eth_te = _make_lead_lag_pair(400, seed=72)
+    tr_idx = build_replay_index(eth_tr, 1_000, backend="auto")
+    te_idx = build_replay_index(eth_te, 1_000, backend="auto")
+
+    cal = calibrate_on_training_days([tr_idx])
+    amod = fit_microstructure_alpha_model([tr_idx], btc_train_tapes=[btc_tr])
+    sigs = amod.build_day_signals(te_idx, btc_tape=btc_te, base_calibration=cal)
+
+    p = StrategyParams(gamma=0.03)
+    ap = AlphaStrategyParams()
+    sched_m3, sched_m4 = build_m3_m4_reservation_schedules(
+        te_idx, cal, sigs, params=p, alpha_params=ap
+    )
+
+    for fill_model in ("conservative", "optimistic"):
+        for lat_ms in (0, 5, 50):
+            for mf in (-0.5, 0.0, 1.0):
+                cfg = ReplayConfig(
+                    latency_ms=lat_ms, fill_model=fill_model, maker_fee_bps=mf
+                )
+                for strat, sched in (
+                    (
+                        LeadLagHMMCarteaJaimungalStrategy(
+                            cal, sigs, params=p, alpha_params=ap
+                        ),
+                        sched_m3,
+                    ),
+                    (
+                        AsymSkewLeadLagHMMStrategy(
+                            cal, sigs, params=p, alpha_params=ap
+                        ),
+                        sched_m4,
+                    ),
+                ):
+                    py_res = run_replay(te_idx, strat, cfg, backend="python")
+                    cpp_res = run_reservation_schedule(
+                        te_idx, sched, cfg, record_fills=False
+                    )
+                    assert cpp_res.strategy == py_res.strategy
+                    assert cpp_res.maker_fills == py_res.maker_fills
+                    assert cpp_res.taker_fills == py_res.taker_fills
+                    assert (
+                        cpp_res.latency_pickoff_fills == py_res.latency_pickoff_fills
+                    )
+                    assert cpp_res.submitted_sides == py_res.submitted_sides
+                    assert cpp_res.gtx_rejects == py_res.gtx_rejects
+                    assert abs(cpp_res.net_pnl_usd - py_res.net_pnl_usd) < 1e-11
+                    assert (
+                        abs(cpp_res.net_pnl_bps_day - py_res.net_pnl_bps_day) < 1e-11
+                    )
+                    assert (
+                        abs(
+                            cpp_res.net_pnl_bps_notional
+                            - py_res.net_pnl_bps_notional
+                        )
+                        < 1e-11
+                    )
+                    assert (
+                        abs(
+                            cpp_res.spread_capture_usd - py_res.spread_capture_usd
+                        )
+                        < 1e-11
+                    )
+                    assert (
+                        abs(cpp_res.markout_pnl_usd - py_res.markout_pnl_usd) < 1e-11
+                    )
+                    assert abs(cpp_res.reconciliation_error_bps_day) < 1e-10

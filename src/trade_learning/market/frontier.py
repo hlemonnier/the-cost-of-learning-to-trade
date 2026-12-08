@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import inspect
 import json
 import time
 from collections import defaultdict
@@ -57,9 +56,12 @@ from .backtest import (
     _breakeven_maker_fee_from_rows,
     _calibration_to_dict,
     _compact_rows_to_results,
-    _result_to_compact_dict,
 )
-from .calibration import MarketCalibration, calibrate_on_training_days
+from .calibration import (
+    MarketCalibration,
+    OnlineToxicityFilter,
+    calibrate_on_training_days,
+)
 from .data import DayTape, load_binance_um_day
 from .metrics import (
     PairedContrast,
@@ -71,9 +73,12 @@ from .metrics import (
     paired_strategy_contrast,
     summarize_strategy_results,
 )
+from .native import HAS_CPP_EXT, replay_reservation_schedule_cpp
 from .replay import (
     FillModel,
     MarketMakingStrategy,
+    MarketSnapshot,
+    PrivateExecutionFeedback,
     ReplayConfig,
     ReplayIndex,
     ReplayResult,
@@ -83,6 +88,7 @@ from .replay import (
 from .strategies import (
     AlphaStrategyParams,
     StrategyParams,
+    _glft_half_spread_bps,
     build_extended_strategy_ladder,
 )
 
@@ -107,7 +113,321 @@ FRONTIER_MAKER_FEES_BPS: tuple[float, ...] = (-1.0, -0.5, 0.0, 1.0)
 FRONTIER_FILL_MODELS: tuple[FillModel, ...] = ("conservative", "optimistic")
 REGIME_ORDER: tuple[str, ...] = ("crash", "trend_squeeze", "calm")
 
-_RUN_REPLAY_SUPPORTS_BACKEND = "backend" in inspect.signature(run_replay).parameters
+
+@dataclass(frozen=True)
+class ReservationSchedule:
+    """Strictly causal public-signal reservation & half-spread schedule for C++20 replay."""
+
+    strategy_name: str
+    base_res_shift_bps: np.ndarray
+    inv_skew_bps_per_clip: np.ndarray
+    half_spread_bid_bps: np.ndarray
+    half_spread_ask_bps: np.ndarray
+    allow_bid_mode: np.ndarray
+    allow_ask_mode: np.ndarray
+    emergency_taker_frac: float
+
+
+def build_m3_m4_reservation_schedules(
+    index: ReplayIndex,
+    calibration: MarketCalibration,
+    signals: DayAlphaSignals,
+    *,
+    params: StrategyParams | None = None,
+    alpha_params: AlphaStrategyParams | None = None,
+    dt_s: float | None = None,
+) -> tuple[ReservationSchedule, ReservationSchedule]:
+    """Compute exact public-signal reservation schedules for M3 and M4 in one O(N) pass.
+
+    Matches ``LeadLagHMMCarteaJaimungalStrategy`` (M3) and
+    ``AsymSkewLeadLagHMMStrategy`` (M4) operation-for-operation so
+    ``replay_reservation_schedule_cpp`` achieves bit-level parity with Python
+    at C++20 speed across all latencies and fill models.
+    """
+    p = params or StrategyParams()
+    ap = alpha_params or AlphaStrategyParams()
+    step_dt = float(dt_s) if dt_s is not None else index.decision_interval_ms / 1_000.0
+    n_steps = len(index.decision_ts)
+    if len(signals.decision_ts) != n_steps or not np.array_equal(
+        signals.decision_ts, index.decision_ts
+    ):
+        raise ValueError("DayAlphaSignals decision_ts must match ReplayIndex exactly")
+
+    flt = OnlineToxicityFilter(
+        calibration.hmm, dt_s=step_dt, use_private_feedback=False
+    )
+    empty_fb = PrivateExecutionFeedback(
+        submitted_bid=False,
+        submitted_ask=False,
+        bid_depth_bps=0.0,
+        ask_depth_bps=0.0,
+        filled_bid=False,
+        filled_ask=False,
+        bid_pickoff=False,
+        ask_pickoff=False,
+        matured_markouts=(),
+    )
+
+    m3_base_res = np.empty(n_steps, dtype=np.float64)
+    m3_inv_skew = np.empty(n_steps, dtype=np.float64)
+    m3_hs = np.empty(n_steps, dtype=np.float64)
+    m3_ab = np.empty(n_steps, dtype=np.int8)
+    m3_aa = np.empty(n_steps, dtype=np.int8)
+
+    m4_base_res = np.empty(n_steps, dtype=np.float64)
+    m4_inv_skew = np.empty(n_steps, dtype=np.float64)
+    m4_hs_bid = np.empty(n_steps, dtype=np.float64)
+    m4_hs_ask = np.empty(n_steps, dtype=np.float64)
+    m4_ab = np.empty(n_steps, dtype=np.int8)
+    m4_aa = np.empty(n_steps, dtype=np.int8)
+
+    sig_g = calibration.sigma_bps_per_sqrt_s
+    inv_sig_g = 1.0 / max(sig_g, 1e-3)
+    cal_kappa = calibration.kappa_per_bps
+    cal_as = calibration.static_adverse_selection_bps
+    tick = index.tape.tick_size
+
+    dec_ts_l = index.decision_ts.tolist()
+    bp_l = index.bid_px.tolist()
+    bq_l = index.bid_qty.tolist()
+    ap_l = index.ask_px.tolist()
+    aq_l = index.ask_qty.tolist()
+    mid_l = index.mid_px.tolist()
+    spr_px_l = index.spread_px.tolist()
+    spr_bps_l = index.spread_bps.tolist()
+    l1_l = index.l1_imbalance.tolist()
+    micro_l = index.microprice_skew_bps.tolist()
+    ret_l = index.mid_ret_bps.tolist()
+    bv_l = index.buy_vol.tolist()
+    sv_l = index.sell_vol.tolist()
+    tc_l = index.trade_count.tolist()
+    vi_l = index.vol_imbalance.tolist()
+    sw_l = index.sweep_intensity_ticks.tolist()
+    imp_l = index.public_1s_impact_bps.tolist()
+
+    alpha_bps_l = signals.alpha_bps.tolist()
+    alpha_z_l = signals.alpha_z.tolist()
+    dir_l = signals.directional_sweep_score.tolist()
+    hbz_l = signals.hawkes_burst_z.tolist()
+    bbz_l = signals.btc_burst_z.tolist()
+
+    for k in range(n_steps):
+        snap = MarketSnapshot(
+            step=k,
+            ts_ms=dec_ts_l[k],
+            bid_px=bp_l[k],
+            bid_qty=bq_l[k],
+            ask_px=ap_l[k],
+            ask_qty=aq_l[k],
+            mid_px=mid_l[k],
+            spread_px=spr_px_l[k],
+            spread_bps=spr_bps_l[k],
+            tick_size=tick,
+            l1_imbalance=l1_l[k],
+            microprice_skew_bps=micro_l[k],
+            mid_ret_bps=ret_l[k],
+            buy_vol=bv_l[k],
+            sell_vol=sv_l[k],
+            trade_count=tc_l[k],
+            vol_imbalance=vi_l[k],
+            sweep_intensity_ticks=sw_l[k],
+            public_1s_impact_bps=imp_l[k],
+            inventory_clips=0,
+            max_inventory_clips=10,
+            clip_qty=1.0,
+            time_remaining_frac=0.0,
+        )
+        flt.update(snap, empty_fb)
+
+        p_toxic = flt.toxic_prob
+        sigma_hmm = flt.expected_sigma_bps
+        sigma_loc = min(max(flt.sigma_10s_bps, 0.25 * sig_g), 4.0 * sig_g)
+        sigma_t = max(sigma_hmm, sigma_loc)
+        vol_ratio = sigma_t * inv_sig_g
+        kappa_t = min(max(cal_kappa / vol_ratio, 0.08), 3.0)
+        as_t = max(flt.expected_adverse_selection_bps, cal_as * vol_ratio)
+
+        gamma_t = p.gamma * (1.0 + 0.35 * p.toxic_gamma_mult * p_toxic)
+        base_hs = _glft_half_spread_bps(gamma_t, sigma_t, kappa_t, p.tau_eff_s)
+        hs_base = min(
+            max(base_hs + p.as_weight * as_t, p.min_half_spread_bps),
+            p.max_half_spread_bps,
+        )
+
+        alpha_bps = alpha_bps_l[k]
+        alpha_z = alpha_z_l[k]
+        dir_score = dir_l[k]
+        vol_scale = min(max(vol_ratio, ap.vol_scale_min), ap.vol_scale_max)
+        base_inv = gamma_t * (sigma_t * sigma_t) * p.tau_eff_s
+
+        # ---- M3 schedule ----
+        m3_base_res[k] = ap.lead_lag_alpha_weight * alpha_bps * vol_scale
+        m3_inv_skew[k] = base_inv
+        m3_hs[k] = hs_base
+        if p_toxic >= p.toxic_hard_threshold:
+            m3_ab[k] = 2
+            m3_aa[k] = 2
+        elif p_toxic >= p.toxic_pull_threshold:
+            m3_aa[k] = 2 if dir_score > p.l1_side_filter else 1
+            m3_ab[k] = 2 if dir_score < -p.l1_side_filter else 1
+        else:
+            m3_ab[k] = 1
+            m3_aa[k] = 1
+
+        # ---- M4 schedule ----
+        burst_z = max(hbz_l[k], 0.75 * bbz_l[k])
+        burst_excess = max(0.0, burst_z - ap.burst_z_threshold)
+        exposed_add = (
+            ap.exposed_skew_bps * abs(dir_score) + ap.burst_widen_bps * burst_excess
+        )
+        if dir_score >= 0.0:
+            hs_a = min(hs_base + exposed_add, p.max_half_spread_bps)
+            hs_b = hs_base
+        else:
+            hs_b = min(hs_base + exposed_add, p.max_half_spread_bps)
+            hs_a = hs_base
+
+        m4_base_res[k] = ap.asym_alpha_weight * alpha_bps * vol_scale
+        m4_inv_skew[k] = base_inv + ap.inv_skew_toxic_bps * p_toxic
+        m4_hs_bid[k] = hs_b
+        m4_hs_ask[k] = hs_a
+
+        if p_toxic >= p.toxic_hard_threshold:
+            m4_ab[k] = 2
+            m4_aa[k] = 2
+        else:
+            pull_ask = (
+                alpha_z >= ap.dir_pull_alpha_z
+                or (
+                    p_toxic >= p.toxic_pull_threshold
+                    and dir_score > ap.toxic_dir_side_filter
+                )
+                or (
+                    burst_excess > ap.burst_pull_excess
+                    and dir_score > ap.burst_dir_side_filter
+                )
+            )
+            pull_bid = (
+                alpha_z <= -ap.dir_pull_alpha_z
+                or (
+                    p_toxic >= p.toxic_pull_threshold
+                    and dir_score < -ap.toxic_dir_side_filter
+                )
+                or (
+                    burst_excess > ap.burst_pull_excess
+                    and dir_score < -ap.burst_dir_side_filter
+                )
+            )
+            m4_aa[k] = 2 if pull_ask else 1
+            m4_ab[k] = 2 if pull_bid else 1
+
+    sched_m3 = ReservationSchedule(
+        strategy_name="M3_LeadLagHMM_CJ",
+        base_res_shift_bps=m3_base_res,
+        inv_skew_bps_per_clip=m3_inv_skew,
+        half_spread_bid_bps=m3_hs,
+        half_spread_ask_bps=m3_hs,
+        allow_bid_mode=m3_ab,
+        allow_ask_mode=m3_aa,
+        emergency_taker_frac=p.emergency_taker_frac,
+    )
+    sched_m4 = ReservationSchedule(
+        strategy_name="M4_AsymSkewLeadLagHMM_CJ",
+        base_res_shift_bps=m4_base_res,
+        inv_skew_bps_per_clip=m4_inv_skew,
+        half_spread_bid_bps=m4_hs_bid,
+        half_spread_ask_bps=m4_hs_ask,
+        allow_bid_mode=m4_ab,
+        allow_ask_mode=m4_aa,
+        emergency_taker_frac=p.emergency_taker_frac,
+    )
+    return sched_m3, sched_m4
+
+
+def run_reservation_schedule(
+    index: ReplayIndex,
+    schedule: ReservationSchedule,
+    cfg: ReplayConfig,
+    *,
+    record_fills: bool = False,
+) -> ReplayResult:
+    """Execute a precomputed M3/M4 reservation schedule via C++20."""
+    return replay_reservation_schedule_cpp(
+        index,
+        schedule.base_res_shift_bps,
+        schedule.inv_skew_bps_per_clip,
+        schedule.half_spread_bid_bps,
+        schedule.half_spread_ask_bps,
+        schedule.allow_bid_mode,
+        schedule.allow_ask_mode,
+        emergency_taker_frac=schedule.emergency_taker_frac,
+        config=cfg,
+        strategy_name=schedule.strategy_name,
+        record_fills=record_fills,
+    )
+
+
+def _result_to_frontier_row(res: ReplayResult) -> dict[str, object]:
+    """Serialize ReplayResult for frontier analysis, supporting ``record_fills=False``."""
+    if res.fills:
+        maker_not = 0.0
+        maker_fees = 0.0
+        for f in res.fills:
+            if f.is_maker:
+                maker_not += f.qty * f.price
+                maker_fees += f.fee_usd
+    else:
+        if res.taker_fills > 0:
+            raise ValueError(
+                "Cannot infer maker_notional_usd with taker_fills > 0 when record_fills=False"
+            )
+        maker_not = res.traded_notional_usd
+        maker_fees = res.fees_usd
+
+    return {
+        "symbol": res.symbol,
+        "date": res.date,
+        "strategy": res.strategy,
+        "latency_ms": res.config.latency_ms,
+        "fill_model": res.config.fill_model,
+        "maker_fee_bps": res.config.maker_fee_bps,
+        "taker_fee_bps": res.config.taker_fee_bps,
+        "n_steps": res.n_steps,
+        "capital_usd": res.capital_usd,
+        "traded_notional_usd": res.traded_notional_usd,
+        "maker_notional_usd": maker_not,
+        "maker_fees_usd": maker_fees,
+        "net_pnl_usd": res.net_pnl_usd,
+        "reconciled_pnl_usd": res.reconciled_pnl_usd,
+        "reconciliation_error_usd": res.reconciliation_error_usd,
+        "reconciliation_error_bps_day": res.reconciliation_error_bps_day,
+        "spread_capture_usd": res.spread_capture_usd,
+        "markout_pnl_usd": res.markout_pnl_usd,
+        "residual_inventory_pnl_usd": res.residual_inventory_pnl_usd,
+        "fees_usd": res.fees_usd,
+        "liquidation_cost_usd": res.liquidation_cost_usd,
+        "net_pnl_bps_day": res.net_pnl_bps_day,
+        "net_pnl_bps_notional": res.net_pnl_bps_notional,
+        "spread_capture_bps_notional": res.spread_capture_bps_notional,
+        "markout_bps_notional": res.markout_bps_notional,
+        "residual_inventory_bps_notional": res.residual_inventory_bps_notional,
+        "fees_bps_notional": res.fees_bps_notional,
+        "liquidation_bps_notional": res.liquidation_bps_notional,
+        "maker_fills": res.maker_fills,
+        "taker_fills": res.taker_fills,
+        "latency_pickoff_fills": res.latency_pickoff_fills,
+        "submitted_sides": res.submitted_sides,
+        "fill_rate": res.fill_rate,
+        "gtx_rejects": res.gtx_rejects,
+        "terminal_inventory_clips": res.terminal_inventory_clips,
+        "mean_abs_inventory_clips": res.mean_abs_inventory_clips,
+        "max_abs_inventory_clips": res.max_abs_inventory_clips,
+        "avg_holding_time_s": res.avg_holding_time_s,
+        **{
+            f"markout_{h}ms_bps": res.markout_curve_bps[h]
+            for h in res.config.markout_horizons_ms
+        },
+    }
 
 
 def multi_regime_study_dates() -> dict[str, list[str]]:
@@ -125,11 +445,11 @@ def _run_replay_auto(
     index: ReplayIndex,
     strategy: MarketMakingStrategy,
     cfg: ReplayConfig,
+    *,
+    record_fills: bool = False,
 ) -> ReplayResult:
-    """Invoke ``run_replay`` with automatic C++20 backend dispatch when available."""
-    if _RUN_REPLAY_SUPPORTS_BACKEND:
-        return run_replay(index, strategy, cfg, backend="auto")  # type: ignore[call-arg]
-    return run_replay(index, strategy, cfg)
+    """Invoke ``run_replay`` with automatic C++20 backend dispatch."""
+    return run_replay(index, strategy, cfg, backend="auto", record_fills=record_fills)
 
 
 def classify_market_day_regime(
@@ -408,14 +728,25 @@ def _select_validation_hyperparameters(
             cal = calibrations[sym]
             sigs_list = val_signals_by_sym[sym]
             for idx, sigs in zip(indices, sigs_list):
-                m4_c = build_extended_strategy_ladder(
-                    cal, sigs, params=frozen_params, alpha_params=ap
-                )[7]
-                m4_o = build_extended_strategy_ladder(
-                    cal, sigs, params=frozen_params, alpha_params=ap
-                )[7]
-                cons_pnls.append(_run_replay_auto(idx, m4_c, base_cfg).net_pnl_bps_day)
-                opt_pnls.append(_run_replay_auto(idx, m4_o, opt_val_cfg).net_pnl_bps_day)
+                if HAS_CPP_EXT:
+                    _, sched_m4 = build_m3_m4_reservation_schedules(
+                        idx, cal, sigs, params=frozen_params, alpha_params=ap
+                    )
+                    cons_pnls.append(
+                        run_reservation_schedule(idx, sched_m4, base_cfg).net_pnl_bps_day
+                    )
+                    opt_pnls.append(
+                        run_reservation_schedule(idx, sched_m4, opt_val_cfg).net_pnl_bps_day
+                    )
+                else:
+                    m4_c = build_extended_strategy_ladder(
+                        cal, sigs, params=frozen_params, alpha_params=ap
+                    )[7]
+                    m4_o = build_extended_strategy_ladder(
+                        cal, sigs, params=frozen_params, alpha_params=ap
+                    )[7]
+                    cons_pnls.append(_run_replay_auto(idx, m4_c, base_cfg).net_pnl_bps_day)
+                    opt_pnls.append(_run_replay_auto(idx, m4_o, opt_val_cfg).net_pnl_bps_day)
         c_mean = float(np.mean(cons_pnls))
         o_mean = float(np.mean(opt_pnls))
         # Equal-weight Val composite across conservative & optimistic fill bounds
@@ -488,7 +819,7 @@ def _oos_day_full_worker(
             "BTCUSDT", date, cache_dir=cache_dir, quote_grid_ms=quote_grid_ms
         )
 
-    idx = build_replay_index(tape, 1_000)
+    idx = build_replay_index(tape, 1_000, backend="auto")
     bundle = build_causal_alpha_features(
         idx,
         own_qty_scale=alpha_model.own_qty_scale,
@@ -544,6 +875,17 @@ def _oos_day_full_worker(
 
     rows: list[dict[str, object]] = []
     frontier_set = set(FRONTIER_STRATEGIES)
+    sched_m3: ReservationSchedule | None = None
+    sched_m4: ReservationSchedule | None = None
+    if HAS_CPP_EXT:
+        sched_m3, sched_m4 = build_m3_m4_reservation_schedules(
+            idx,
+            cal,
+            signals,
+            params=strat_params,
+            alpha_params=alpha_params,
+            dt_s=1.0,
+        )
 
     for fill_model in FRONTIER_FILL_MODELS:
         for lat in latencies_ms:
@@ -565,8 +907,17 @@ def _oos_day_full_worker(
             for strat in ladder:
                 if not want_all and strat.name not in frontier_set:
                     continue
-                res = _run_replay_auto(idx, strat, cfg)
-                rows.append(_result_to_compact_dict(res))
+                if HAS_CPP_EXT and strat.name == "M3_LeadLagHMM_CJ" and sched_m3 is not None:
+                    res = run_reservation_schedule(idx, sched_m3, cfg, record_fills=False)
+                elif (
+                    HAS_CPP_EXT
+                    and strat.name == "M4_AsymSkewLeadLagHMM_CJ"
+                    and sched_m4 is not None
+                ):
+                    res = run_reservation_schedule(idx, sched_m4, cfg, record_fills=False)
+                else:
+                    res = _run_replay_auto(idx, strat, cfg, record_fills=False)
+                rows.append(_result_to_frontier_row(res))
 
     return rows, {"symbol": symbol, "date": date, "ic": ic_day_records}
 
@@ -817,15 +1168,26 @@ def generate_multi_regime_figures(
     ax_tr.set_xticks(x_d[::step_t])
     ax_tr.set_xticklabels([dates_sorted[i][5:] for i in x_d[::step_t]], rotation=20)
     ax_tr.set_ylabel("Cumulative PnL (bps of capital)")
-    ax_tr.set_title("B. 32-Day OOS Cumulative PnL (Queue-Priority, 50 ms, 0 bps)")
-    ax_tr.legend(frameon=False, fontsize=8.0, loc="upper left")
+    ax_tr.set_title("B. OOS Cumulative PnL (Queue-Priority, 50 ms, 0 bps)")
+    ax_tr.legend(frameon=False, fontsize=8.0, loc="lower left")
 
     # Panel C: Regime-Stratified OOS Daily PnL (Conservative 50ms 0bp)
+    n_crash = sum(
+        1 for d in dates_sorted if regime_meta.get(d, {}).get("regime") == "crash"
+    )
+    n_trend = sum(
+        1
+        for d in dates_sorted
+        if regime_meta.get(d, {}).get("regime") == "trend_squeeze"
+    )
+    n_calm = sum(
+        1 for d in dates_sorted if regime_meta.get(d, {}).get("regime") == "calm"
+    )
     reg_buckets = [
-        ("crash", "Crash\n(4d)"),
-        ("trend_squeeze", "Trend/Squeeze\n(9d)"),
-        ("calm", "Calm\n(19d)"),
-        ("all", "All OOS\n(32d)"),
+        ("crash", f"Crash\n({n_crash}d)"),
+        ("trend_squeeze", f"Trend/Squeeze\n({n_trend}d)"),
+        ("calm", f"Calm\n({n_calm}d)"),
+        ("all", f"All OOS\n({len(dates_sorted)}d)"),
     ]
     x_r = np.arange(len(reg_buckets))
     w = 0.19
@@ -912,9 +1274,9 @@ def generate_multi_regime_figures(
     ax_br.set_xticklabels(syms_ic)
     ax_br.set_ylabel("OOS Daily Mean 5s Predictive IC")
     ax_br.set_title("D. Strictly Causal OOS 5s Alpha Quality (Before Execution)")
-    ax_br.legend(frameon=False, fontsize=7.6, loc="upper right")
+    ax_br.legend(frameon=False, fontsize=7.6, loc="upper right", ncol=2)
     y_top = max((r.mean_daily_ic + 2.0 * r.hac_se_daily_ic for r in ic_5s), default=0.2)
-    ax_br.set_ylim(0.0, max(0.26, y_top * 1.25))
+    ax_br.set_ylim(0.0, max(0.28, y_top * 1.32))
 
     fig.tight_layout()
     p5 = out_fig_dir / "fig5_multi_regime_alpha.png"
@@ -1033,7 +1395,13 @@ def generate_multi_regime_figures(
     ax_lat.set_xlabel("Order / cancel latency (ms)")
     ax_lat.set_ylabel("OOS Net PnL (bps per traded notional)")
     ax_lat.set_title("C. Breakeven Crossing Across Latency & Fill Bounds")
-    ax_lat.legend(frameon=False, fontsize=7.0, ncol=2, loc="best")
+    ax_lat.legend(
+        frameon=False,
+        fontsize=7.0,
+        ncol=2,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.17),
+    )
 
     # Panel D: Component Attribution Bridge (bps/notional)
     if bridge:
@@ -1154,6 +1522,7 @@ def run_multi_regime_frontier_study(
                     sym, d, cache_dir=cache_str, quote_grid_ms=quote_grid_ms
                 ),
                 1_000,
+                backend="auto",
             )
             for d in splits["train"]
         ]
@@ -1171,6 +1540,7 @@ def run_multi_regime_frontier_study(
                     sym, d, cache_dir=cache_str, quote_grid_ms=quote_grid_ms
                 ),
                 1_000,
+                backend="auto",
             )
             for d in splits["val"]
         ]
