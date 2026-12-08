@@ -1,0 +1,37 @@
+# Virtual environments & caches
+.venv/
+.venv-*/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.DS_Store
+build/
+dist/
+tmp/
+*.log
+
+# Data caches and regenerable bulk simulation artifacts
+data/
+*.csv.gz
+*.npz
+*.npy
+*.part-*
+outputs/reproduction/
+outputs/control_cache/
+outputs/reference/
+outputs/verification/
+outputs/full/pilots/
+outputs/**/batches/
+
+# LaTeX build intermediates
+*.aux
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.out
+*.synctex.gz
+*.toc
