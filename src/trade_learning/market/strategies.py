@@ -12,6 +12,13 @@ Implements a matched 6-strategy ladder for strict out-of-sample comparison:
   * ``M2_ExecFeedbackHMM_CJ``: Matched ablation of M1 adding strictly causal
     private execution feedback (selected fill/non-fill depth likelihoods,
     latency pick-off evidence, matured own-fill markouts, and defensive probing).
+  * ``M3_LeadLagHMM_CJ``: Extends M1 with strictly causal cross-asset BTC
+    lead-lag, multi-horizon Cont-Kukanov-Stoikov OFI, and Hawkes self-excitation
+    alpha in the reservation price and directional sweep filter.
+  * ``M4_AsymSkewLeadLagHMM_CJ``: Combines M3 with asymmetric one-sided toxic
+    half-spread widening, one-sided directional pull-back (pulling only the
+    exposed side while quoting passively on the safe side), Hawkes burst
+    spread defense, and toxic-regime adaptive inventory skew.
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .alpha import DayAlphaSignals
 from .calibration import MarketCalibration, OnlineToxicityFilter
 from .replay import (
     MarketSnapshot,
@@ -504,6 +512,328 @@ def build_strategy_ladder(
             calibration,
             use_private_feedback=True,
             params=p,
+            dt_s=dt_s,
+            record_beliefs=record_hmm_beliefs,
+        ),
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class AlphaStrategyParams:
+    """Frozen control parameters for M3 (lead-lag) and M4 (asymmetric skew)."""
+
+    lead_lag_alpha_weight: float = 3.0
+    asym_alpha_weight: float = 3.5
+    vol_scale_min: float = 0.75
+    vol_scale_max: float = 2.50
+    exposed_skew_bps: float = 2.5
+    burst_z_threshold: float = 1.25
+    burst_widen_bps: float = 0.45
+    burst_pull_excess: float = 0.75
+    dir_pull_alpha_z: float = 0.75
+    toxic_dir_side_filter: float = 0.22
+    burst_dir_side_filter: float = 0.25
+    inv_skew_toxic_bps: float = 0.20
+
+
+class LeadLagHMMCarteaJaimungalStrategy:
+    """M3: M1 public HMM upgraded with causal BTC lead-lag + OFI/Hawkes alpha."""
+
+    name = "M3_LeadLagHMM_CJ"
+
+    def __init__(
+        self,
+        calibration: MarketCalibration,
+        signals: DayAlphaSignals,
+        *,
+        params: StrategyParams | None = None,
+        alpha_params: AlphaStrategyParams | None = None,
+        dt_s: float = 1.0,
+        record_beliefs: bool = False,
+    ) -> None:
+        self.cal = calibration
+        self.signals = signals
+        self.params = params or StrategyParams()
+        self.alpha_params = alpha_params or AlphaStrategyParams()
+        self.dt_s = float(dt_s)
+        self.record_beliefs = bool(record_beliefs)
+        self.filter = OnlineToxicityFilter(
+            calibration.hmm,
+            dt_s=self.dt_s,
+            use_private_feedback=False,
+        )
+        self.belief_history: list[np.ndarray] = []
+
+    def reset(self, symbol: str, tick_size: float) -> None:
+        self.filter.reset()
+        self.belief_history = []
+
+    def on_step(
+        self, snapshot: MarketSnapshot, feedback: PrivateExecutionFeedback
+    ) -> QuoteAction:
+        belief = self.filter.update(snapshot, feedback)
+        if self.record_beliefs:
+            self.belief_history.append(belief.copy())
+
+        k = snapshot.step
+        if k >= len(self.signals.decision_ts) or (
+            int(self.signals.decision_ts[k]) != snapshot.ts_ms
+        ):
+            raise ValueError(
+                f"DayAlphaSignals timestamp mismatch at step {k}: "
+                f"snapshot={snapshot.ts_ms}"
+            )
+
+        p = self.params
+        ap = self.alpha_params
+        flt = self.filter
+        p_toxic = flt.toxic_prob
+
+        sig_g = self.cal.sigma_bps_per_sqrt_s
+        sigma_hmm = flt.expected_sigma_bps
+        sigma_loc = min(max(flt.sigma_10s_bps, 0.25 * sig_g), 4.0 * sig_g)
+        sigma_t = max(sigma_hmm, sigma_loc)
+        vol_ratio = sigma_t / max(sig_g, 1e-3)
+        kappa_t = min(max(self.cal.kappa_per_bps / vol_ratio, 0.08), 3.0)
+        as_t = max(
+            flt.expected_adverse_selection_bps,
+            self.cal.static_adverse_selection_bps * vol_ratio,
+        )
+
+        gamma_t = p.gamma * (1.0 + 0.35 * p.toxic_gamma_mult * p_toxic)
+        base_hs = _glft_half_spread_bps(gamma_t, sigma_t, kappa_t, p.tau_eff_s)
+        hs_base = min(
+            max(base_hs + p.as_weight * as_t, p.min_half_spread_bps),
+            p.max_half_spread_bps,
+        )
+
+        alpha_bps = float(self.signals.alpha_bps[k])
+        vol_scale = min(max(vol_ratio, ap.vol_scale_min), ap.vol_scale_max)
+        pred_dir = float(self.signals.directional_sweep_score[k])
+
+        q = snapshot.inventory_clips
+        res_shift = (
+            ap.lead_lag_alpha_weight * alpha_bps * vol_scale
+            - q * gamma_t * (sigma_t * sigma_t) * p.tau_eff_s
+        )
+
+        allow_bid = True
+        allow_ask = True
+        if p_toxic >= p.toxic_hard_threshold:
+            allow_bid = q < 0
+            allow_ask = q > 0
+        elif p_toxic >= p.toxic_pull_threshold:
+            if pred_dir > p.l1_side_filter and q <= 0:
+                allow_ask = False
+            elif pred_dir < -p.l1_side_filter and q >= 0:
+                allow_bid = False
+
+        taker_clips = 0
+        if abs(q) >= math.ceil(p.emergency_taker_frac * snapshot.max_inventory_clips):
+            taker_clips = -1 if q > 0 else 1
+
+        return _build_quotes_from_reservation(
+            snapshot,
+            res_shift,
+            hs_base,
+            hs_base,
+            allow_bid=allow_bid,
+            allow_ask=allow_ask,
+            taker_clips=taker_clips,
+        )
+
+
+class AsymSkewLeadLagHMMStrategy:
+    """M4: M3 + asymmetric one-sided toxic skew, directional pull-back & burst defense."""
+
+    name = "M4_AsymSkewLeadLagHMM_CJ"
+
+    def __init__(
+        self,
+        calibration: MarketCalibration,
+        signals: DayAlphaSignals,
+        *,
+        params: StrategyParams | None = None,
+        alpha_params: AlphaStrategyParams | None = None,
+        dt_s: float = 1.0,
+        record_beliefs: bool = False,
+    ) -> None:
+        self.cal = calibration
+        self.signals = signals
+        self.params = params or StrategyParams()
+        self.alpha_params = alpha_params or AlphaStrategyParams()
+        self.dt_s = float(dt_s)
+        self.record_beliefs = bool(record_beliefs)
+        self.filter = OnlineToxicityFilter(
+            calibration.hmm,
+            dt_s=self.dt_s,
+            use_private_feedback=False,
+        )
+        self.belief_history: list[np.ndarray] = []
+
+    def reset(self, symbol: str, tick_size: float) -> None:
+        self.filter.reset()
+        self.belief_history = []
+
+    def on_step(
+        self, snapshot: MarketSnapshot, feedback: PrivateExecutionFeedback
+    ) -> QuoteAction:
+        belief = self.filter.update(snapshot, feedback)
+        if self.record_beliefs:
+            self.belief_history.append(belief.copy())
+
+        k = snapshot.step
+        if k >= len(self.signals.decision_ts) or (
+            int(self.signals.decision_ts[k]) != snapshot.ts_ms
+        ):
+            raise ValueError(
+                f"DayAlphaSignals timestamp mismatch at step {k}: "
+                f"snapshot={snapshot.ts_ms}"
+            )
+
+        p = self.params
+        ap = self.alpha_params
+        flt = self.filter
+        p_toxic = flt.toxic_prob
+
+        sig_g = self.cal.sigma_bps_per_sqrt_s
+        sigma_hmm = flt.expected_sigma_bps
+        sigma_loc = min(max(flt.sigma_10s_bps, 0.25 * sig_g), 4.0 * sig_g)
+        sigma_t = max(sigma_hmm, sigma_loc)
+        vol_ratio = sigma_t / max(sig_g, 1e-3)
+        kappa_t = min(max(self.cal.kappa_per_bps / vol_ratio, 0.08), 3.0)
+        as_t = max(
+            flt.expected_adverse_selection_bps,
+            self.cal.static_adverse_selection_bps * vol_ratio,
+        )
+
+        gamma_t = p.gamma * (1.0 + 0.35 * p.toxic_gamma_mult * p_toxic)
+        base_hs = _glft_half_spread_bps(gamma_t, sigma_t, kappa_t, p.tau_eff_s)
+        hs_base = min(
+            max(base_hs + p.as_weight * as_t, p.min_half_spread_bps),
+            p.max_half_spread_bps,
+        )
+
+        alpha_bps = float(self.signals.alpha_bps[k])
+        alpha_z = float(self.signals.alpha_z[k])
+        dir_score = float(self.signals.directional_sweep_score[k])
+        burst_z = max(
+            float(self.signals.hawkes_burst_z[k]),
+            0.75 * float(self.signals.btc_burst_z[k]),
+        )
+        burst_excess = max(0.0, burst_z - ap.burst_z_threshold)
+        vol_scale = min(max(vol_ratio, ap.vol_scale_min), ap.vol_scale_max)
+        q = snapshot.inventory_clips
+
+        # Asymmetric one-sided toxic widening: widen ONLY the exposed side while
+        # preserving passive spread/alpha capture on the safe side.
+        exposed_add = (
+            ap.exposed_skew_bps * abs(dir_score) + ap.burst_widen_bps * burst_excess
+        )
+        if dir_score >= 0.0:
+            hs_ask = min(hs_base + exposed_add, p.max_half_spread_bps)
+            hs_bid = hs_base
+        else:
+            hs_bid = min(hs_base + exposed_add, p.max_half_spread_bps)
+            hs_ask = hs_base
+
+        # Adaptive inventory skew (intensified in toxic regimes) + lead-lag alpha
+        inv_skew = q * (
+            gamma_t * (sigma_t * sigma_t) * p.tau_eff_s
+            + ap.inv_skew_toxic_bps * p_toxic
+        )
+        res_shift = ap.asym_alpha_weight * alpha_bps * vol_scale - inv_skew
+
+        # Asymmetric one-sided directional pull-back (always allow inventory unwind)
+        allow_bid = True
+        allow_ask = True
+        if p_toxic >= p.toxic_hard_threshold:
+            allow_bid = q < 0
+            allow_ask = q > 0
+        else:
+            if (
+                alpha_z >= ap.dir_pull_alpha_z
+                or (
+                    p_toxic >= p.toxic_pull_threshold
+                    and dir_score > ap.toxic_dir_side_filter
+                )
+                or (
+                    burst_excess > ap.burst_pull_excess
+                    and dir_score > ap.burst_dir_side_filter
+                )
+            ) and q <= 0:
+                allow_ask = False
+            if (
+                alpha_z <= -ap.dir_pull_alpha_z
+                or (
+                    p_toxic >= p.toxic_pull_threshold
+                    and dir_score < -ap.toxic_dir_side_filter
+                )
+                or (
+                    burst_excess > ap.burst_pull_excess
+                    and dir_score < -ap.burst_dir_side_filter
+                )
+            ) and q >= 0:
+                allow_bid = False
+
+        taker_clips = 0
+        if abs(q) >= math.ceil(p.emergency_taker_frac * snapshot.max_inventory_clips):
+            taker_clips = -1 if q > 0 else 1
+
+        return _build_quotes_from_reservation(
+            snapshot,
+            res_shift,
+            hs_bid,
+            hs_ask,
+            allow_bid=allow_bid,
+            allow_ask=allow_ask,
+            taker_clips=taker_clips,
+        )
+
+
+def build_extended_strategy_ladder(
+    calibration: MarketCalibration,
+    signals: DayAlphaSignals,
+    *,
+    params: StrategyParams | None = None,
+    alpha_params: AlphaStrategyParams | None = None,
+    dt_s: float = 1.0,
+    record_hmm_beliefs: bool = False,
+) -> list[
+    StaticTouchStrategy
+    | AvellanedaStoikovStrategy
+    | StaticCarteaJaimungalStrategy
+    | AdaptiveEWMACarteaJaimungalStrategy
+    | BayesianHMMCarteaJaimungalStrategy
+    | LeadLagHMMCarteaJaimungalStrategy
+    | AsymSkewLeadLagHMMStrategy
+]:
+    """Instantiate the full 8-strategy ladder (B0..M2 plus M3 and M4)."""
+    p = params or StrategyParams()
+    ap = alpha_params or AlphaStrategyParams()
+    base = list(
+        build_strategy_ladder(
+            calibration,
+            params=p,
+            dt_s=dt_s,
+            record_hmm_beliefs=record_hmm_beliefs,
+        )
+    )
+    return [
+        *base,
+        LeadLagHMMCarteaJaimungalStrategy(
+            calibration,
+            signals,
+            params=p,
+            alpha_params=ap,
+            dt_s=dt_s,
+            record_beliefs=record_hmm_beliefs,
+        ),
+        AsymSkewLeadLagHMMStrategy(
+            calibration,
+            signals,
+            params=p,
+            alpha_params=ap,
             dt_s=dt_s,
             record_beliefs=record_hmm_beliefs,
         ),
