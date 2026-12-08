@@ -53,7 +53,7 @@ _BUILTIN_CLASS_TO_CODE: dict[str, int] = {
 
 
 def _require_ext() -> object:
-    if _fast_replay is None:
+    if not HAS_CPP_EXT or _fast_replay is None:
         raise RuntimeError(
             "C++20 replay extension 'trade_learning.market._fast_replay' is not "
             "built or unavailable; install with a C++20 compiler or use backend='python'."

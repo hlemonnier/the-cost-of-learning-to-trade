@@ -22,9 +22,11 @@ from typing import Literal, Protocol
 
 import numpy as np
 
+from . import native
 from .data import DayTape
 
 FillModel = Literal["conservative", "optimistic"]
+Backend = Literal["auto", "cpp", "python"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,8 +203,18 @@ class ReplayIndex:
     _fwd_tr_end: np.ndarray
 
 
-def build_replay_index(tape: DayTape, decision_interval_ms: int = 1_000) -> ReplayIndex:
+def build_replay_index(
+    tape: DayTape,
+    decision_interval_ms: int = 1_000,
+    *,
+    backend: Backend = "auto",
+) -> ReplayIndex:
     """Build strictly causal decision-grid arrays and fast execution indices."""
+    if backend not in ("auto", "cpp", "python"):
+        raise ValueError(f"Unsupported backend: {backend!r}")
+    if backend == "cpp" or (backend == "auto" and native.HAS_CPP_EXT):
+        return native.build_replay_index_cpp(tape, decision_interval_ms)
+
     t_start = int(tape.quote_ts_ms[0])
     t_end = int(tape.quote_ts_ms[-1])
     if t_end <= t_start + decision_interval_ms:
@@ -496,9 +508,40 @@ def run_replay(
     index: ReplayIndex,
     strategy: MarketMakingStrategy,
     config: ReplayConfig | None = None,
+    *,
+    backend: Backend = "auto",
+    record_fills: bool = True,
 ) -> ReplayResult:
-    """Execute a strictly causal single-day replay for ``strategy``."""
+    """Execute a strictly causal single-day replay for ``strategy``.
+
+    Parameters
+    ----------
+    backend:
+        Execution backend selector: ``"auto"`` (uses C++20 when available for
+        built-in strategies and falls back seamlessly to Python otherwise),
+        ``"cpp"`` (requires the compiled C++20 extension and a supported
+        built-in strategy), or ``"python"`` (pure-Python reference loop).
+    record_fills:
+        If ``True`` (default), populate ``ReplayResult.fills`` with per-fill
+        ``FillRecord`` entries; set ``False`` for maximum sweep throughput when
+        only aggregate accounting and markout diagnostics are needed.
+    """
+    if backend not in ("auto", "cpp", "python"):
+        raise ValueError(f"Unsupported backend: {backend!r}")
     cfg = config or ReplayConfig()
+    if backend == "cpp":
+        return native.run_strategy_object_cpp(
+            index, strategy, cfg, record_fills=record_fills
+        )
+    if (
+        backend == "auto"
+        and native.HAS_CPP_EXT
+        and native.can_accelerate_strategy(strategy)
+    ):
+        return native.run_strategy_object_cpp(
+            index, strategy, cfg, record_fills=record_fills
+        )
+
     tape = index.tape
     tick = tape.tick_size
     n_steps = len(index.decision_ts)
@@ -969,20 +1012,21 @@ def run_replay(
                     mk_depth_sums[bname][h] += mk_val
                     mk_depth_cnts[bname][h] += 1
 
-            fill_records.append(
-                FillRecord(
-                    ts_ms=f_ts,
-                    side=f_side,
-                    qty=f_qty,
-                    price=f_px,
-                    mid_at_fill=f_mid,
-                    fee_usd=f_fee,
-                    is_maker=is_mk,
-                    is_latency_pickoff=is_pk,
-                    depth_bps=f_depth,
-                    markout_bps_by_horizon=mk_dict,
+            if record_fills:
+                fill_records.append(
+                    FillRecord(
+                        ts_ms=f_ts,
+                        side=f_side,
+                        qty=f_qty,
+                        price=f_px,
+                        mid_at_fill=f_mid,
+                        fee_usd=f_fee,
+                        is_maker=is_mk,
+                        is_latency_pickoff=is_pk,
+                        depth_bps=f_depth,
+                        markout_bps_by_horizon=mk_dict,
+                    )
                 )
-            )
 
     spread_cap_usd = math.fsum(spread_terms)
     markout_usd = math.fsum(markout_terms)
