@@ -19,12 +19,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.8"]
-report = ["pypandoc_binary>=1.17"]
+report = ["typst>=0.14"]
 
 [project.scripts]
 tclt-run = "trade_learning.run:main"
 tclt-bayes = "trade_learning.bayes_adaptive.phase_boundary:main"
 tclt-market = "trade_learning.market.backtest:main"
+tclt-frontier = "trade_learning.market.frontier:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

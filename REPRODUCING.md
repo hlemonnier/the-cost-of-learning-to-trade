@@ -4,36 +4,42 @@ All commands run from the repository root. Core synthetic benchmarks, Bayes-adap
 
 ## Installation
 
-Python 3.12+ is required. Both editable and standard non-editable wheel installations are supported:
+Python 3.12+ is required. Both editable and standard non-editable wheel installations automatically compile the optional zero-dependency ISO C++20 replay extension (`trade_learning.market._fast_replay`, falling back cleanly to the pure-Python reference when no C++20 compiler is present):
 
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e ".[dev]"
+TCLT_REQUIRE_CPP=1 python -m pip install -e ".[dev]"
 ```
 
 For non-editable wheel installation (matching CI):
 
 ```bash
-python -m pip install .
+TCLT_REQUIRE_CPP=1 python -m pip install .
+```
+
+To force the pure-Python fallback backend explicitly:
+
+```bash
+TCLT_DISABLE_CPP=1 python -m pip install --no-build-isolation .
 ```
 
 For exact pinned dependency versions:
 
 ```bash
 python -m pip install -r requirements-lock.txt
-python -m pip install --no-deps .
+python -m pip install --no-deps --no-build-isolation .
 ```
 
 ## 1. Static Analysis, Unit Tests & Cold Smoke Pipeline (Offline)
 
 ```bash
-ruff check src tests verification report
+ruff check src tests verification report setup.py
 python -m pytest -v -W error tests/
 python verification/verify_pipeline.py --out outputs/reproduction/pipeline
 ```
 
-`pytest` executes all five test modules (`test_doc_hygiene.py`, `test_invariants.py`, `test_core_upgrades.py`, `test_bayes_adaptive.py`, `test_market_microstructure.py`) with warnings promoted to errors. `verify_pipeline.py` launches two independent cold-cache subprocesses and checks exact equality across all 672 smoke episode records.
+`pytest` executes all seven test modules (`test_doc_hygiene.py`, `test_invariants.py`, `test_core_upgrades.py`, `test_bayes_adaptive.py`, `test_market_microstructure.py`, `test_cpp_parity.py`, `test_market_alpha.py`) with warnings promoted to errors. `verify_pipeline.py` launches two independent cold-cache subprocesses and checks exact equality across all 672 smoke episode records.
 
 ## 2. Bayes-Adaptive Phase Boundary (Offline)
 
@@ -56,7 +62,25 @@ python -m trade_learning.market.backtest \
   --cache-dir data/cache
 ```
 
-Full multi-asset walk-forward study (33 Binance Vision UM Futures days across `BTCUSDT`/`ETHUSDT`/`SOLUSDT` from `2023-08-12..22` + 6 Tardis 5-level `book_snapshot_5` L2 days from `2024-01-01` & `2024-02-01`, conservative/optimistic fill bounds, `0..250 ms` latency sweep, maker-fee tiers, and all 4 figures; ~12 min on Apple Silicon):
+Full 40-day / 120-asset-day multi-regime walk-forward study (`2023-08-08..2023-09-16` × `BTCUSDT`/`ETHUSDT`/`SOLUSDT`, 32 strict OOS days = 96 OOS asset-days, standalone causal 5s IC, `B0..M4`, 192-cell breakeven frontier, and `fig5`/`fig6`; ~2 min with C++20 on Apple Silicon):
+
+```bash
+python -m trade_learning.market.frontier \
+  --mode full \
+  --out-dir outputs/reproduction/market_frontier \
+  --cache-dir data/cache
+```
+
+Fast multi-regime smoke check (<30s):
+
+```bash
+python -m trade_learning.market.frontier \
+  --mode smoke \
+  --out-dir outputs/reproduction/frontier_smoke \
+  --cache-dir data/cache
+```
+
+Baseline 33-day Binance + 6-day Tardis 5-level L2 study (`fig1..fig4`):
 
 ```bash
 python -m trade_learning.market.backtest \
