@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import time
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -428,6 +429,26 @@ def _result_to_frontier_row(res: ReplayResult) -> dict[str, object]:
             for h in res.config.markout_horizons_ms
         },
     }
+
+
+def _sanitize_json_payload(obj: object) -> object:
+    """Recursively replace non-finite floats with None and compact finite floats.
+
+    Ensures strict RFC 8259 JSON compliance (zero ``NaN``/``Infinity`` literals,
+    safe for Typst / ``serde_json`` parsers) while preserving ``< 1e-10``
+    reconciliation precision.
+    """
+    if isinstance(obj, float):
+        if not math.isfinite(obj):
+            return None
+        if obj == 0.0 or abs(obj) < 1e-6:
+            return obj
+        return float(f"{obj:.11g}")
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_payload(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json_payload(v) for v in obj]
+    return obj
 
 
 def multi_regime_study_dates() -> dict[str, list[str]]:
@@ -1872,17 +1893,6 @@ def run_multi_regime_frontier_study(
             if sub:
                 breakeven_thresholds[st][fm] = sub[0].breakeven_maker_fee_bps
 
-    def _compact_floats(obj: object) -> object:
-        if isinstance(obj, float):
-            if obj == 0.0 or abs(obj) < 1e-6:
-                return obj
-            return float(f"{obj:.11g}")
-        if isinstance(obj, dict):
-            return {k: _compact_floats(v) for k, v in obj.items()}
-        if isinstance(obj, list):
-            return [_compact_floats(v) for v in obj]
-        return obj
-
     sha_all_verified = all(
         bool(p.get("checksum_verified", False)) for p in provenance.values()
     )
@@ -1954,11 +1964,21 @@ def run_multi_regime_frontier_study(
     }
 
     (out_path / "multi_regime_summary.json").write_text(
-        json.dumps(_compact_floats(multi_regime_summary), separators=(",", ":")) + "\n",
+        json.dumps(
+            _sanitize_json_payload(multi_regime_summary),
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        + "\n",
         encoding="utf-8",
     )
     (out_path / "breakeven_frontier.json").write_text(
-        json.dumps(_compact_floats(frontier_payload), separators=(",", ":")) + "\n",
+        json.dumps(
+            _sanitize_json_payload(frontier_payload),
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        + "\n",
         encoding="utf-8",
     )
     return {

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -23,6 +25,7 @@ from trade_learning.market.calibration import calibrate_on_training_days
 from trade_learning.market.data import DayTape, make_synthetic_tape
 from trade_learning.market.frontier import (
     FRONTIER_MAKER_FEES_BPS,
+    _sanitize_json_payload,
     build_component_attribution_bridge,
     build_m3_m4_reservation_schedules,
     classify_market_day_regime,
@@ -563,3 +566,37 @@ def test_m3_m4_cpp_reservation_schedule_parity() -> None:
                         abs(cpp_res.markout_pnl_usd - py_res.markout_pnl_usd) < 1e-11
                     )
                     assert abs(cpp_res.reconciliation_error_bps_day) < 1e-10
+
+
+def test_frontier_json_strict_rfc8259_sanitization() -> None:
+    """Non-finite floats must sanitize to None and pass strict RFC 8259 JSON."""
+    payload = {
+        "sortino_inf": float("inf"),
+        "sortino_ninf": float("-inf"),
+        "missing_nan": float("nan"),
+        "nested": [{"ok": 1.23456789012345, "tiny": 1.7e-10, "zero": 0.0}],
+    }
+    clean = _sanitize_json_payload(payload)
+    encoded = json.dumps(clean, separators=(",", ":"), allow_nan=False)
+
+    def _reject_nonstandard(tok: str) -> object:
+        raise ValueError(f"Non-RFC-8259 JSON constant: {tok}")
+
+    decoded = json.loads(encoded, parse_constant=_reject_nonstandard)
+    assert decoded["sortino_inf"] is None
+    assert decoded["sortino_ninf"] is None
+    assert decoded["missing_nan"] is None
+    assert decoded["nested"][0]["tiny"] == pytest.approx(1.7e-10)
+
+    # Also validate committed frontier/multi-regime JSON artifacts when present
+    repo_root = Path(__file__).resolve().parents[1]
+    for rel in (
+        "results/market/multi_regime_summary.json",
+        "results/market/breakeven_frontier.json",
+    ):
+        p = repo_root / rel
+        if p.exists():
+            parsed = json.loads(
+                p.read_text(encoding="utf-8"), parse_constant=_reject_nonstandard
+            )
+            assert isinstance(parsed, dict)
