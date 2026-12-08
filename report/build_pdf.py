@@ -26,7 +26,7 @@ REPORT_DIR = REPO_ROOT / "report"
 RESULTS_DIR = REPO_ROOT / "results"
 PAPER_TYP = REPORT_DIR / "paper.typ"
 DEFAULT_OUT = REPORT_DIR / "Cost_of_Learning_to_Trade.pdf"
-MAX_PDF_BYTES = 1_500_000  # 1.5 MB target ceiling
+MAX_PDF_BYTES = 1_800_000  # < 1.8 MB target ceiling (strictly under 2 MiB repo limit)
 
 PHASE_BOUNDARY_SELECTION = (
     "baseline_T15",
@@ -72,6 +72,12 @@ def _fmt_pct(val: float, decimals: int = 1) -> str:
     return f"{val:.{decimals}f}%"
 
 
+def _fmt_pval(val: float) -> str:
+    if val < 1e-4:
+        return f"{val:.1e}"
+    return f"{val:.4f}"
+
+
 def _fmt_date_span(dates: list[str]) -> str:
     if not dates:
         return "—"
@@ -105,7 +111,6 @@ def _load_csv_rows(path: Path) -> list[dict[str, str]]:
 
 
 def _build_core_payload(core: dict[str, Any]) -> dict[str, Any]:
-    # 1. Flow symmetry ablation table
     rmc = core["regime_mode_comparison"]
     sym_002 = rmc["theta0.65_kappa0.002_T300_Q5_N400"]["symmetric"]
     bt_002 = rmc["theta0.65_kappa0.002_T300_Q5_N400"]["benign_toxic"]
@@ -152,7 +157,6 @@ def _build_core_payload(core: dict[str, Any]) -> dict[str, Any]:
         },
     ]
 
-    # 2. Exploration baselines table
     exp_65 = core["exploration_baselines"]["theta0.65_kappa0.002_T300_Q5_N400"]
     exp_35 = core["exploration_baselines"]["theta0.35_kappa0.002_T300_Q5_N400"]
     exp_order = [
@@ -178,7 +182,6 @@ def _build_core_payload(core: dict[str, Any]) -> dict[str, Any]:
             "highlight": key in ("belief_ucb_c0.5", "active"),
         })
 
-    # 3. Solver efficiency table
     solver_raw = {
         row["config"]: row
         for row in core["control_solver"]["theta0.65_kappa0.002_T300_Q5"]
@@ -226,7 +229,6 @@ def _build_core_payload(core: dict[str, Any]) -> dict[str, Any]:
         },
     ]
 
-    # 4. Switching-regime lower bounds (9 cells)
     bounds_rows = []
     tight_vals = []
     for row in core["theory_switching_bounds"]:
@@ -243,10 +245,8 @@ def _build_core_payload(core: dict[str, Any]) -> dict[str, Any]:
             "highlight": tight_pct >= 50.0,
         })
 
-    # 5. Variance reduction
     vr = core["variance_reduction"]["theta0.35_kappa0.02_T30_Q4_N2000"]
 
-    # 6. Stress resilience
     sr = core["stress_resilience"]
     stress_specs = [
         ("theta0.35_kappa0.002_fixed_duration_N400", "(0.35, 0.002) fixed_duration", True),
@@ -408,7 +408,6 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
     n_oos = len(splits["oos"])
     n_tardis = len(splits["tardis_l2"])
 
-    # Calibration table
     cal_rows = []
     ratios = []
     for sym in symbols:
@@ -429,7 +428,6 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
             "ratio": f"{ratio:.1f}×",
         })
 
-    # Portfolio OOS conservative
     oos_cons = market["portfolio_oos_conservative"]
     oos_cons_by = {r["strategy"]: r for r in oos_cons}
     oos_opt_by = {r["strategy"]: r for r in market["portfolio_oos_optimistic"]}
@@ -453,7 +451,6 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
             "highlight": strat.startswith("M"),
         })
 
-    # Paired contrasts (portfolio conservative)
     desired_pairs = [
         ("M1_PublicHMM_CJ", "B3_AdaptiveEWMA_CJ"),
         ("M1_PublicHMM_CJ", "B1_AvellanedaStoikov"),
@@ -482,7 +479,6 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
             "sig": r["p_value_two_sided"] < 0.05,
         })
 
-    # Tardis L2 validation
     tardis_cons = market["tardis_l2_conservative"]
     tardis_by = {r["strategy"]: r for r in tardis_cons}
     tardis_rows = []
@@ -497,7 +493,6 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
             "highlight": strat == "M1_PublicHMM_CJ",
         })
 
-    # Derived summary highlights
     m1 = oos_cons_by["M1_PublicHMM_CJ"]
     m2 = oos_cons_by["M2_ExecFeedbackHMM_CJ"]
     b3 = oos_cons_by["B3_AdaptiveEWMA_CJ"]
@@ -516,12 +511,10 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
         tardis_by["M1_PublicHMM_CJ"]["mean_net_pnl_bps_day"]
     )
 
-    # Queue tax
     qt_b0 = oos_opt_by["B0_StaticTouch"]["net_pnl_bps_notional"] - b0["net_pnl_bps_notional"]
     qt_b3 = oos_opt_by["B3_AdaptiveEWMA_CJ"]["net_pnl_bps_notional"] - b3["net_pnl_bps_notional"]
     qt_m1 = oos_opt_by["M1_PublicHMM_CJ"]["net_pnl_bps_notional"] - m1["net_pnl_bps_notional"]
 
-    # Latency sweep highlights
     lat_by = {(r["strategy"], int(r["latency_ms"])): r for r in market["latency_sensitivity"]}
     m1_l0 = lat_by[("M1_PublicHMM_CJ", 0)]
     m1_l250 = lat_by[("M1_PublicHMM_CJ", 250)]
@@ -529,13 +522,11 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
     b3_l250 = lat_by[("B3_AdaptiveEWMA_CJ", 250)]
     m1_pick_pct_250 = 100.0 * m1_l250["total_pickoff_fills"] / m1_l250["total_maker_fills"]
 
-    # Maker fee highlights
     fee_by = {(r["strategy"], float(r["maker_fee_bps"])): r for r in market["maker_fee_sensitivity"]}
     m1_reb = fee_by[("M1_PublicHMM_CJ", -0.5)]
     m1_fee2 = fee_by[("M1_PublicHMM_CJ", 2.0)]
     b0_fee2 = fee_by[("B0_StaticTouch", 2.0)]
 
-    # SOLUSDT M2 vs M1
     sol_by = {r["strategy"]: r for r in market["by_symbol_oos_conservative"]["SOLUSDT"]}
     sol_m2_m1 = (
         sol_by["M2_ExecFeedbackHMM_CJ"]["mean_net_pnl_bps_day"]
@@ -612,36 +603,285 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _detect_optional_extensions() -> dict[str, Any]:
-    """Auto-detect optional Phase-4 benchmarks/figures if present in results/market/."""
-    market_dir = RESULTS_DIR / "market"
-    figs_dir = market_dir / "figures"
-    ext: dict[str, Any] = {
-        "has_cpp": False,
-        "cpp": {},
-        "has_fig5": (figs_dir / "fig5_multi_regime_alpha.png").is_file(),
-        "has_fig6": (figs_dir / "fig6_breakeven_frontier.png").is_file(),
+def _build_cpp_payload(cpp_raw: dict[str, Any]) -> dict[str, Any]:
+    l1 = cpp_raw["binance_l1_day"]
+    l2 = cpp_raw["tardis_l2_day"]
+    l1_sum = l1["summary"]
+    l2_sum = l2["summary"]
+    l1_m1 = l1["strategies"]["M1_PublicHMM_CJ"]
+    l1_m2 = l1["strategies"]["M2_ExecFeedbackHMM_CJ"]
+    l1_b1 = l1["strategies"]["B1_AvellanedaStoikov"]
+    l1_pre = l1["precomputed_quotes_kernel"]
+    l1_idx = l1["build_replay_index"]
+    l2_m1 = l2["strategies"]["M1_PublicHMM_CJ"]
+    l2_b1 = l2["strategies"]["B1_AvellanedaStoikov"]
+
+    rows = [
+        {
+            "workload": f"Binance L1 {l1['symbol']} {l1['date']} (B0..M2 ladder)",
+            "events": _fmt_int(l1["total_events"]),
+            "py_ms": f"{l1_sum['total_ladder_python_ms']:,.1f}",
+            "cpp_ms": f"{l1_sum['total_ladder_cpp_ms']:,.1f}",
+            "fast_ms": f"{l1_sum['total_ladder_cpp_fast_ms']:,.1f}",
+            "speedup": f"{l1_sum['overall_ladder_speedup_x']:.1f}× / {l1_sum['overall_ladder_fast_speedup_x']:.1f}×",
+            "peak": f"{l1_b1['cpp_fast_events_per_sec'] / 1e6:.1f}M/s",
+            "diff": f"{l1_sum['max_py_vs_cpp_diff']:.1f}",
+            "highlight": True,
+        },
+        {
+            "workload": "Binance L1 M1_PublicHMM_CJ",
+            "events": _fmt_int(l1["total_events"]),
+            "py_ms": f"{l1_m1['python_ms']:,.1f}",
+            "cpp_ms": f"{l1_m1['cpp_ms']:,.1f}",
+            "fast_ms": f"{l1_m1['cpp_fast_ms']:,.1f}",
+            "speedup": f"{l1_m1['speedup_x']:.1f}× / {l1_m1['speedup_fast_x']:.1f}×",
+            "peak": f"{l1_m1['cpp_fast_events_per_sec'] / 1e6:.1f}M/s",
+            "diff": f"{l1_m1['max_py_vs_cpp_diff']:.1f}",
+            "highlight": False,
+        },
+        {
+            "workload": "Binance L1 M2_ExecFeedbackHMM_CJ",
+            "events": _fmt_int(l1["total_events"]),
+            "py_ms": f"{l1_m2['python_ms']:,.1f}",
+            "cpp_ms": f"{l1_m2['cpp_ms']:,.1f}",
+            "fast_ms": f"{l1_m2['cpp_fast_ms']:,.1f}",
+            "speedup": f"{l1_m2['speedup_x']:.1f}× / {l1_m2['speedup_fast_x']:.1f}×",
+            "peak": f"{l1_m2['cpp_fast_events_per_sec'] / 1e6:.1f}M/s",
+            "diff": f"{l1_m2['max_py_vs_cpp_diff']:.1f}",
+            "highlight": False,
+        },
+        {
+            "workload": "Binance L1 replay_precomputed_quotes_cpp",
+            "events": _fmt_int(l1["total_events"]),
+            "py_ms": f"{l1_pre['python_ms']:,.1f}",
+            "cpp_ms": "—",
+            "fast_ms": f"{l1_pre['cpp_fast_ms']:,.1f}",
+            "speedup": f"— / {l1_pre['speedup_fast_x']:.1f}×",
+            "peak": f"{l1_pre['cpp_fast_events_per_sec'] / 1e6:.1f}M/s",
+            "diff": f"{l1_pre['max_py_vs_cpp_diff']:.1f}",
+            "highlight": False,
+        },
+        {
+            "workload": "Binance L1 build_replay_index",
+            "events": _fmt_int(l1["total_events"]),
+            "py_ms": f"{l1_idx['python_ms']:,.1f}",
+            "cpp_ms": f"{l1_idx['cpp_ms']:,.1f}",
+            "fast_ms": "—",
+            "speedup": f"{l1_idx['speedup_x']:.1f}×",
+            "peak": f"{l1_idx['cpp_events_per_sec'] / 1e6:.1f}M/s",
+            "diff": f"{l1_idx['max_array_diff']:.1f}",
+            "highlight": False,
+        },
+        {
+            "workload": f"Tardis 5-L2 {l2['symbol']} {l2['date']} (B0..M2 ladder)",
+            "events": _fmt_int(l2["total_events"]),
+            "py_ms": f"{l2_sum['total_ladder_python_ms']:,.1f}",
+            "cpp_ms": f"{l2_sum['total_ladder_cpp_ms']:,.1f}",
+            "fast_ms": f"{l2_sum['total_ladder_cpp_fast_ms']:,.1f}",
+            "speedup": f"{l2_sum['overall_ladder_speedup_x']:.1f}× / {l2_sum['overall_ladder_fast_speedup_x']:.1f}×",
+            "peak": f"{l2_b1['cpp_fast_events_per_sec'] / 1e6:.1f}M/s",
+            "diff": f"{l2_sum['max_py_vs_cpp_diff']:.1f}",
+            "highlight": True,
+        },
+        {
+            "workload": "Tardis 5-L2 M1_PublicHMM_CJ",
+            "events": _fmt_int(l2["total_events"]),
+            "py_ms": f"{l2_m1['python_ms']:,.1f}",
+            "cpp_ms": f"{l2_m1['cpp_ms']:,.1f}",
+            "fast_ms": f"{l2_m1['cpp_fast_ms']:,.1f}",
+            "speedup": f"{l2_m1['speedup_x']:.1f}× / {l2_m1['speedup_fast_x']:.1f}×",
+            "peak": f"{l2_m1['cpp_events_per_sec'] / 1e6:.1f}M/s",
+            "diff": f"{l2_m1['max_py_vs_cpp_diff']:.1f}",
+            "highlight": False,
+        },
+    ]
+
+    return {
+        "rows": rows,
+        "l1_speedup": f"{l1_sum['overall_ladder_speedup_x']:.1f}×",
+        "l1_fast_speedup": f"{l1_sum['overall_ladder_fast_speedup_x']:.1f}×",
+        "l2_speedup": f"{l2_sum['overall_ladder_speedup_x']:.1f}×",
+        "l2_fast_speedup": f"{l2_sum['overall_ladder_fast_speedup_x']:.1f}×",
+        "m1_ev_s": f"{l1_m1['cpp_fast_events_per_sec'] / 1e6:.1f}M",
+        "l1_recon_usd": f"{l1_sum['max_reconciliation_error_usd']:.2e}",
+        "l2_recon_usd": f"{l2_sum['max_reconciliation_error_usd']:.2e}",
+        "max_diff": f"{max(l1_sum['max_py_vs_cpp_diff'], l2_sum['max_py_vs_cpp_diff']):.1f}",
     }
 
-    cpp_path = market_dir / "cpp_benchmark.json"
-    if cpp_path.is_file():
-        try:
-            cpp_raw = _load_json(cpp_path)
-            speedup = cpp_raw.get("speedup") or cpp_raw.get("speedup_factor")
-            if isinstance(speedup, (int, float)) and speedup > 0:
-                ext["has_cpp"] = True
-                ext["cpp"] = {
-                    "speedup": f"{float(speedup):.1f}×",
-                    "max_diff": (
-                        f"{float(cpp_raw['max_diff']):.2e}"
-                        if isinstance(cpp_raw.get("max_diff"), (int, float))
-                        else "<1e-12"
-                    ),
-                }
-        except (OSError, ValueError, TypeError):
-            pass
 
-    return ext
+def _build_alpha_payload(
+    ms: dict[str, Any], ic_rows_raw: list[dict[str, str]]
+) -> dict[str, Any]:
+    splits = ms["splits"]
+    ic_5s = {
+        (r["symbol"], r["signal_name"]): r
+        for r in ic_rows_raw
+        if int(r["horizon_ms"]) == 5000
+    }
+    ic_rows = []
+    for sym in ms["symbols"]:
+        leg = ic_5s[(sym, "legacy_l1_ofi")]
+        own = ic_5s[(sym, "own_ofi_hawkes")]
+        comb = ic_5s[(sym, "combined_alpha")]
+        ll = ic_5s.get((sym, "btc_lead_lag_only"))
+        ll_str = (
+            f"{float(ll['mean_daily_ic']):+.4f} ({float(ll['t_stat_daily_hac']):+.2f})"
+            if ll is not None
+            else "—"
+        )
+        ic_rows.append({
+            "symbol": sym,
+            "legacy": f"{float(leg['mean_daily_ic']):+.4f}",
+            "lead_lag": ll_str,
+            "own": f"{float(own['mean_daily_ic']):+.4f}",
+            "combined": f"{float(comb['mean_daily_ic']):+.4f}",
+            "t_p": f"{float(comb['t_stat_daily_hac']):+.2f} ({_fmt_pval(float(comb['p_value_two_sided']))})",
+            "d10_d1": f"{float(comb['top_minus_bottom_decile_bps']):+.3f}",
+        })
+
+    cons_by = {r["strategy"]: r for r in ms["portfolio_oos_conservative"]}
+    opt_by = {r["strategy"]: r for r in ms["portfolio_oos_optimistic"]}
+    keep_strats = [
+        "B3_AdaptiveEWMA_CJ",
+        "M1_PublicHMM_CJ",
+        "M2_ExecFeedbackHMM_CJ",
+        "M3_LeadLagHMM_CJ",
+        "M4_AsymSkewLeadLagHMM_CJ",
+    ]
+    oos_rows = []
+    for strat in keep_strats:
+        rc = cons_by[strat]
+        ro = opt_by[strat]
+        oos_rows.append({
+            "strategy": _short_strategy(strat),
+            "cons_mean": _fmt_num(rc["mean_net_pnl_bps_day"], 2, commas=True),
+            "cons_se": _fmt_num(rc["hac_se_bps_day"], 2),
+            "cons_dd": _fmt_num(rc["max_drawdown_bps"], 1, commas=True),
+            "cons_edge": _fmt_num(rc["net_pnl_bps_notional"], 3),
+            "opt_mean": _fmt_num(ro["mean_net_pnl_bps_day"], 2, signed=True, commas=True),
+            "opt_edge": _fmt_num(ro["net_pnl_bps_notional"], 3, signed=True),
+            "opt_mk5s": _fmt_num(ro["markout_bps_notional"], 3, signed=True),
+            "highlight": strat in ("M3_LeadLagHMM_CJ", "M4_AsymSkewLeadLagHMM_CJ"),
+        })
+
+    c_cons = {
+        (r["strategy_a"], r["strategy_b"]): r
+        for r in ms["paired_contrasts"]
+        if r["scope"] == "portfolio_all_conservative"
+    }
+    c_opt = {
+        (r["strategy_a"], r["strategy_b"]): r
+        for r in ms["paired_contrasts"]
+        if r["scope"] == "portfolio_all_optimistic"
+    }
+    m1_b3 = c_cons[("M1_PublicHMM_CJ", "B3_AdaptiveEWMA_CJ")]
+    m3_m1 = c_cons[("M3_LeadLagHMM_CJ", "M1_PublicHMM_CJ")]
+    m4_m3 = c_cons[("M4_AsymSkewLeadLagHMM_CJ", "M3_LeadLagHMM_CJ")]
+    m4_b3 = c_cons[("M4_AsymSkewLeadLagHMM_CJ", "B3_AdaptiveEWMA_CJ")]
+    m4_m3_opt = c_opt[("M4_AsymSkewLeadLagHMM_CJ", "M3_LeadLagHMM_CJ")]
+    m2_m1_opt = c_opt[("M2_ExecFeedbackHMM_CJ", "M1_PublicHMM_CJ")]
+
+    b3_c = cons_by["B3_AdaptiveEWMA_CJ"]
+    m4_c = cons_by["M4_AsymSkewLeadLagHMM_CJ"]
+    m3_o = opt_by["M3_LeadLagHMM_CJ"]
+    m4_o = opt_by["M4_AsymSkewLeadLagHMM_CJ"]
+    dd_cut = 100.0 * (1.0 - m4_c["max_drawdown_bps"] / b3_c["max_drawdown_bps"])
+    se_ratio = b3_c["hac_se_bps_day"] / m4_c["hac_se_bps_day"]
+
+    reg_opt = {
+        reg: {r["strategy"]: r for r in rows}
+        for reg, rows in ms["by_regime_oos_optimistic"].items()
+    }
+    rcounts = ms["regime_counts"]
+
+    return {
+        "n_total_asset_days": ms["n_total_asset_days"],
+        "n_oos_days": ms["n_oos_calendar_days"],
+        "n_oos_asset_days": ms["n_oos_asset_days"],
+        "train_span": _fmt_date_span(splits["train"]),
+        "val_span": _fmt_date_span(splits["val"]),
+        "oos_span": _fmt_date_span(splits["oos"]),
+        "elapsed_s": f"{ms['elapsed_seconds']:.1f}s",
+        "max_recon_err": f"{ms['max_reconciliation_error_bps_day']:.2e}",
+        "gamma": f"{ms['validation_selection']['frozen_gamma']:.2f}",
+        "dir_pull_z": f"{ms['validation_selection']['frozen_dir_pull_alpha_z']:.2f}",
+        "n_crash": str(rcounts["crash"]),
+        "n_trend": str(rcounts["trend_squeeze"]),
+        "n_calm": str(rcounts["calm"]),
+        "ic_rows": ic_rows,
+        "btc_ic": f"{float(ic_5s[('BTCUSDT', 'combined_alpha')]['mean_daily_ic']):+.4f}",
+        "eth_ic": f"{float(ic_5s[('ETHUSDT', 'combined_alpha')]['mean_daily_ic']):+.4f}",
+        "eth_ll_ic": f"{float(ic_5s[('ETHUSDT', 'btc_lead_lag_only')]['mean_daily_ic']):+.4f}",
+        "sol_ic": f"{float(ic_5s[('SOLUSDT', 'combined_alpha')]['mean_daily_ic']):+.4f}",
+        "oos_rows": oos_rows,
+        "m1_b3_diff": _fmt_num(m1_b3["mean_diff_bps_day"], 2, signed=True),
+        "m1_b3_t": f"{m1_b3['t_stat_hac']:+.2f}",
+        "m1_b3_p": _fmt_pval(m1_b3["p_value_two_sided"]),
+        "m3_m1_diff": _fmt_num(m3_m1["mean_diff_bps_day"], 2, signed=True),
+        "m3_m1_t": f"{m3_m1['t_stat_hac']:+.2f}",
+        "m3_m1_p": _fmt_pval(m3_m1["p_value_two_sided"]),
+        "m4_m3_diff": _fmt_num(m4_m3["mean_diff_bps_day"], 2, signed=True),
+        "m4_m3_t": f"{m4_m3['t_stat_hac']:+.2f}",
+        "m4_m3_p": _fmt_pval(m4_m3["p_value_two_sided"]),
+        "m4_b3_diff": _fmt_num(m4_b3["mean_diff_bps_day"], 2, signed=True),
+        "m4_b3_t": f"{m4_b3['t_stat_hac']:+.2f}",
+        "m4_b3_p": _fmt_pval(m4_b3["p_value_two_sided"]),
+        "m4_b3_win": f"{int(round(m4_b3['win_rate'] * m4_b3['n_days']))}/{m4_b3['n_days']}",
+        "m4_dd_cut": f"{dd_cut:.0f}%",
+        "m4_se_ratio": f"{se_ratio:.1f}×",
+        "m3_opt_mean": _fmt_num(m3_o["mean_net_pnl_bps_day"], 2, signed=True),
+        "m3_opt_edge": _fmt_num(m3_o["net_pnl_bps_notional"], 3, signed=True),
+        "m4_opt_mean": _fmt_num(m4_o["mean_net_pnl_bps_day"], 2, signed=True),
+        "m4_opt_edge": _fmt_num(m4_o["net_pnl_bps_notional"], 3, signed=True),
+        "m4_opt_mk5s": _fmt_num(m4_o["markout_bps_notional"], 3, signed=True),
+        "m4_m3_opt_diff": _fmt_num(m4_m3_opt["mean_diff_bps_day"], 2, signed=True),
+        "m4_m3_opt_t": f"{m4_m3_opt['t_stat_hac']:+.2f}",
+        "m2_m1_opt_diff": _fmt_num(m2_m1_opt["mean_diff_bps_day"], 2, signed=True),
+        "m2_m1_opt_p": f"{m2_m1_opt['p_value_two_sided']:.3f}",
+        "m4_crash_opt": _fmt_num(reg_opt["crash"]["M4_AsymSkewLeadLagHMM_CJ"]["mean_net_pnl_bps_day"], 2, signed=True),
+        "m4_trend_opt": _fmt_num(reg_opt["trend_squeeze"]["M4_AsymSkewLeadLagHMM_CJ"]["mean_net_pnl_bps_day"], 2, signed=True),
+        "m4_calm_opt": _fmt_num(reg_opt["calm"]["M4_AsymSkewLeadLagHMM_CJ"]["mean_net_pnl_bps_day"], 2, signed=True),
+    }
+
+
+def _build_frontier_payload(bf: dict[str, Any]) -> dict[str, Any]:
+    bridge_rows = []
+    for idx, row in enumerate(bf["component_attribution_bridge"]):
+        bridge_rows.append({
+            "stage": row["stage"],
+            "edge": _fmt_num(row["net_pnl_bps_notional"], 3, signed=True),
+            "d_edge": "—" if idx == 0 else _fmt_num(row["delta_bps_notional"], 3, signed=True),
+            "pnl": _fmt_num(row["mean_net_pnl_bps_day"], 2, signed=True, commas=True),
+            "d_pnl": "—" if idx == 0 else _fmt_num(row["delta_bps_day"], 2, signed=True, commas=True),
+            "crosses": "Yes" if row["crosses_breakeven"] else "No",
+            "highlight": bool(row["crosses_breakeven"]),
+        })
+
+    cells_by = {
+        (c["strategy"], c["fill_model"], int(c["latency_ms"]), float(c["maker_fee_bps"])): c
+        for c in bf["cells"]
+    }
+    m4_c_best = cells_by[("M4_AsymSkewLeadLagHMM_CJ", "conservative", 0, -1.0)]
+    m4_o_5_0 = cells_by[("M4_AsymSkewLeadLagHMM_CJ", "optimistic", 5, 0.0)]
+    m4_o_5_reb = cells_by[("M4_AsymSkewLeadLagHMM_CJ", "optimistic", 5, -0.5)]
+    m4_c_5_0 = cells_by[("M4_AsymSkewLeadLagHMM_CJ", "conservative", 5, 0.0)]
+    queue_tax = m4_o_5_0["net_pnl_bps_notional"] - m4_c_5_0["net_pnl_bps_notional"]
+
+    return {
+        "n_cells": bf["n_frontier_cells"],
+        "n_positive": bf["n_positive_cells"],
+        "max_recon_err": f"{bf['max_reconciliation_error_bps_day']:.2e}",
+        "bridge_rows": bridge_rows,
+        "queue_tax": f"{queue_tax:.2f}",
+        "m4_cons_best_edge": _fmt_num(m4_c_best["net_pnl_bps_notional"], 3, signed=True),
+        "m4_cons_best_pnl": _fmt_num(m4_c_best["mean_net_pnl_bps_day"], 2, signed=True),
+        "m4_cons_best_win": f"{100.0 * m4_c_best['daily_win_rate']:.1f}%",
+        "m4_cons_best_be": _fmt_num(m4_c_best["breakeven_maker_fee_bps"], 3, signed=True),
+        "m4_opt_5_0_edge": _fmt_num(m4_o_5_0["net_pnl_bps_notional"], 3, signed=True),
+        "m4_opt_5_0_pnl": _fmt_num(m4_o_5_0["mean_net_pnl_bps_day"], 2, signed=True),
+        "m4_opt_5_reb_edge": _fmt_num(m4_o_5_reb["net_pnl_bps_notional"], 3, signed=True),
+        "m4_opt_5_reb_pnl": _fmt_num(m4_o_5_reb["mean_net_pnl_bps_day"], 2, signed=True),
+    }
 
 
 def build_payload() -> dict[str, Any]:
@@ -651,10 +891,16 @@ def build_payload() -> dict[str, Any]:
         RESULTS_DIR / "bayes_adaptive" / "baseline_reconciliation.json",
         RESULTS_DIR / "bayes_adaptive" / "phase_boundary.csv",
         RESULTS_DIR / "market" / "summary.json",
+        RESULTS_DIR / "market" / "cpp_benchmark.json",
+        RESULTS_DIR / "market" / "multi_regime_summary.json",
+        RESULTS_DIR / "market" / "multi_regime_alpha_ic.csv",
+        RESULTS_DIR / "market" / "breakeven_frontier.json",
         RESULTS_DIR / "market" / "figures" / "fig1_markout_asymmetry.png",
         RESULTS_DIR / "market" / "figures" / "fig2_oos_pnl_waterfall.png",
         RESULTS_DIR / "market" / "figures" / "fig3_latency_fee_sensitivity.png",
         RESULTS_DIR / "market" / "figures" / "fig4_hmm_regime_dynamics.png",
+        RESULTS_DIR / "market" / "figures" / "fig5_multi_regime_alpha.png",
+        RESULTS_DIR / "market" / "figures" / "fig6_breakeven_frontier.png",
     ]
     missing = [str(p.relative_to(REPO_ROOT)) for p in required_files if not p.is_file()]
     if missing:
@@ -664,12 +910,18 @@ def build_payload() -> dict[str, Any]:
     recon = _load_json(RESULTS_DIR / "bayes_adaptive" / "baseline_reconciliation.json")
     phase_rows = _load_csv_rows(RESULTS_DIR / "bayes_adaptive" / "phase_boundary.csv")
     market = _load_json(RESULTS_DIR / "market" / "summary.json")
+    cpp_raw = _load_json(RESULTS_DIR / "market" / "cpp_benchmark.json")
+    ms = _load_json(RESULTS_DIR / "market" / "multi_regime_summary.json")
+    ic_rows = _load_csv_rows(RESULTS_DIR / "market" / "multi_regime_alpha_ic.csv")
+    bf = _load_json(RESULTS_DIR / "market" / "breakeven_frontier.json")
 
     return {
         "core": _build_core_payload(core),
         "bayes": _build_bayes_payload(recon, phase_rows),
         "market": _build_market_payload(market),
-        "ext": _detect_optional_extensions(),
+        "cpp": _build_cpp_payload(cpp_raw),
+        "alpha": _build_alpha_payload(ms, ic_rows),
+        "frontier": _build_frontier_payload(bf),
     }
 
 
@@ -732,7 +984,7 @@ def _inspect_pdf(pdf_path: Path) -> int | None:
         return None
     doc = pdfium.PdfDocument(str(pdf_path))
     count = len(doc)
-    forbidden_tokens = ("#core.", "#bayes.", "#mkt.", "#ext.")
+    forbidden_tokens = ("#core.", "#bayes.", "#mkt.", "#cpp.", "#alpha.", "#front.")
     for idx in range(count):
         page = doc[idx]
         textpage = page.get_textpage()

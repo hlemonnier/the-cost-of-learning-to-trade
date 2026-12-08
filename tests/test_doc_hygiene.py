@@ -16,7 +16,7 @@ TEXT_SUFFIXES = frozenset({
 })
 TEXT_NAMES = frozenset({"LICENSE", ".gitignore"})
 MAX_TRACKED_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB per tracked file
-MAX_REPORT_PDF_BYTES = 1_500_000  # 1.5 MB publication PDF cap
+MAX_REPORT_PDF_BYTES = 1_800_000  # < 1.8 MB publication PDF cap (strictly under 2 MiB limit)
 
 # Built dynamically so this test file itself is scanned with zero exemptions.
 FORBIDDEN_PATTERNS = (
@@ -163,10 +163,15 @@ class TestRepositoryDocHygiene(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         payload = module.build_payload()
-        self.assertEqual(set(payload.keys()), {"core", "bayes", "market", "ext"})
+        self.assertEqual(
+            set(payload.keys()),
+            {"core", "bayes", "market", "cpp", "alpha", "frontier"},
+        )
         self.assertEqual(len(payload["core"]["bounds_rows"]), 9)
         self.assertGreaterEqual(len(payload["market"]["oos_rows"]), 6)
         self.assertGreaterEqual(payload["bayes"]["n_regimes_total"], 20)
+        self.assertEqual(payload["frontier"]["n_cells"], 192)
+        self.assertEqual(payload["alpha"]["n_oos_days"], 32)
 
 
 if __name__ == "__main__":

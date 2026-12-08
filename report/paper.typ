@@ -5,7 +5,9 @@
 #let core = data.core
 #let bayes = data.bayes
 #let mkt = data.market
-#let ext = data.ext
+#let cpp = data.cpp
+#let alpha = data.alpha
+#let front = data.frontier
 
 // Palette (publication navy / slate / muted teal)
 #let navy = rgb("#16324F")
@@ -24,7 +26,7 @@
 
 #set page(
   paper: "us-letter",
-  margin: (x: 0.68in, top: 0.70in, bottom: 0.68in),
+  margin: (x: 0.68in, top: 0.68in, bottom: 0.66in),
   header: context {
     if counter(page).get().first() > 1 {
       set text(size: 7.7pt, fill: muted)
@@ -53,23 +55,23 @@
 
 #set text(
   font: "Libertinus Serif",
-  size: 9.4pt,
+  size: 9.35pt,
   fill: rgb("#1A202C"),
   lang: "en",
 )
 
 #set par(
   justify: true,
-  leading: 0.54em,
-  spacing: 0.66em,
+  leading: 0.53em,
+  spacing: 0.64em,
 )
 
-#show raw: set text(font: "DejaVu Sans Mono", size: 7.9pt, fill: navy)
+#show raw: set text(font: "DejaVu Sans Mono", size: 7.85pt, fill: navy)
 
 #set heading(numbering: "1.1")
 #show heading.where(level: 1): it => {
-  set block(above: 1.05em, below: 0.45em, sticky: true)
-  set text(size: 11.4pt, weight: "bold", fill: navy)
+  set block(above: 1.0em, below: 0.44em, sticky: true)
+  set text(size: 11.3pt, weight: "bold", fill: navy)
   block[
     #it
     #v(-4pt)
@@ -77,28 +79,28 @@
   ]
 }
 #show heading.where(level: 2): it => {
-  set block(above: 0.80em, below: 0.34em, sticky: true)
-  set text(size: 9.9pt, weight: "bold", fill: navy)
+  set block(above: 0.78em, below: 0.32em, sticky: true)
+  set text(size: 9.8pt, weight: "bold", fill: navy)
   it
 }
 
 #set math.equation(numbering: "(1)")
-#show math.equation.where(block: true): set block(above: 0.55em, below: 0.55em)
+#show math.equation.where(block: true): set block(above: 0.52em, below: 0.52em)
 
 // Helper: clean booktabs table wrapper
-#let qtable(caption: none, columns: auto, align: auto, header: (), rows: (), font-size: 7.7pt) = {
-  block(breakable: false, width: 100%, above: 0.52em, below: 0.60em)[
+#let qtable(caption: none, columns: auto, align: auto, header: (), rows: (), font-size: 7.6pt) = {
+  block(breakable: false, width: 100%, above: 0.50em, below: 0.58em)[
     #if caption != none {
-      text(size: 8.1pt, weight: "bold", fill: navy)[#caption]
+      text(size: 8.0pt, weight: "bold", fill: navy)[#caption]
       v(2pt)
     }
     #set text(size: font-size)
-    #set par(justify: false, leading: 0.44em)
+    #set par(justify: false, leading: 0.43em)
     #show raw: set text(font: "DejaVu Sans Mono", size: font-size - 0.4pt, fill: navy)
     #table(
       columns: columns,
       align: align,
-      inset: (x: 4.2pt, y: 3.2pt),
+      inset: (x: 4.0pt, y: 3.1pt),
       stroke: (x, y) => (
         top: if y == 0 { 1.1pt + navy } else if y == 1 { 0.65pt + navy } else { none },
         bottom: if y == rows.len() { 1.1pt + navy } else { 0.3pt + rgb("#E2E8F0") },
@@ -113,15 +115,15 @@
 }
 
 #let qfig(path, caption, width: 100%) = {
-  block(breakable: false, width: 100%, above: 0.52em, below: 0.60em)[
+  block(breakable: false, width: 100%, above: 0.50em, below: 0.58em)[
     #align(center)[
       #box(stroke: 0.45pt + rule-gray, radius: 2pt, inset: 2.5pt, fill: white)[
         #image(path, width: width)
       ]
     ]
     #v(2pt)
-    #set text(size: 7.9pt, fill: slate)
-    #set par(justify: true, leading: 0.46em)
+    #set text(size: 7.85pt, fill: slate)
+    #set par(justify: true, leading: 0.45em)
     #caption
   ]
 }
@@ -129,28 +131,28 @@
 // ============================================================================
 // MASTHEAD
 // ============================================================================
-#block(width: 100%, below: 0.65em)[
+#block(width: 100%, below: 0.60em)[
   #line(length: 100%, stroke: 2pt + navy)
   #v(4pt)
   #text(size: 7.7pt, weight: "bold", tracking: 0.08em, fill: teal)[
     QUANTITATIVE MICROSTRUCTURE & STOCHASTIC CONTROL RESEARCH
   ]
   #v(2.5pt)
-  #text(size: 17pt, weight: "bold", fill: navy, hyphenate: false)[
+  #text(size: 16.8pt, weight: "bold", fill: navy, hyphenate: false)[
     The Cost of Learning to Trade
   ]
   #v(1.5pt)
-  #text(size: 10.3pt, style: "italic", fill: slate)[
+  #text(size: 10.2pt, style: "italic", fill: slate)[
     Regime Filtering, Bayes-Adaptive Control, and Real-Market Adverse Selection
   ]
   #v(5pt)
   #grid(
     columns: (auto, 1fr),
-    column-gutter: 14pt,
+    column-gutter: 12pt,
     align: (left, right),
-    text(size: 9.0pt, weight: "bold", fill: navy)[Hugo Lemonnier],
-    text(size: 7.9pt, fill: muted)[
-      Verified Offline Benchmarks · #mkt.n_binance_asset_days Binance UM Days + #mkt.n_tardis_asset_days Tardis L2 Days · Max Recon. Error #mkt.max_recon_err bps/day
+    text(size: 8.9pt, weight: "bold", fill: navy)[Hugo Lemonnier],
+    text(size: 7.8pt, fill: muted)[
+      #alpha.n_total_asset_days Binance UM Days + #mkt.n_tardis_asset_days Tardis L2 Days · C++20 #cpp.l1_fast_speedup Replay · #front.n_cells\-Cell Frontier
     ],
   )
   #v(3.5pt)
@@ -164,30 +166,33 @@
   width: 100%,
   fill: ice,
   stroke: (left: 2.5pt + navy, top: 0.4pt + rule-gray, right: 0.4pt + rule-gray, bottom: 0.4pt + rule-gray),
-  inset: (x: 9.5pt, y: 7pt),
+  inset: (x: 9pt, y: 6.5pt),
   radius: (right: 2pt),
   breakable: false,
 )[
-  #text(size: 9.2pt, weight: "bold", fill: navy)[Executive Summary]
+  #text(size: 9.1pt, weight: "bold", fill: navy)[Executive Summary]
   #v(2pt)
-  #set text(size: 8.7pt)
-  #set par(leading: 0.49em, spacing: 0.48em)
-  A market maker's passive quotes simultaneously create inventory risk and generate execution feedback. This study determines when paying for execution information is economically optimal—from exact information-theoretic lower bounds and Chebyshev Bellman dynamic programming in hidden-regime markets, through a #bayes.n_regimes_total\-regime Bayes-adaptive phase boundary, to a strictly causal walk-forward limit-order-book (LOB) backtest on Binance USDT-M perpetual futures and Tardis 5-level L2 snapshots. Four quantitative conclusions emerge:
+  #set text(size: 8.55pt)
+  #set par(leading: 0.47em, spacing: 0.44em)
+  A market maker's passive quotes simultaneously create inventory risk and generate execution feedback. This study determines when paying for execution information is economically optimal—from exact information-theoretic lower bounds and Chebyshev Bellman dynamic programming in hidden-regime markets, through a #bayes.n_regimes_total\-regime Bayes-adaptive phase boundary, to a C++20-accelerated walk-forward limit-order-book (LOB) backtest across 120 Binance USDT-M asset-days and 6 Tardis 5-level L2 snapshots. Five quantitative conclusions emerge:
 
   #enum(
     tight: true,
-    spacing: 0.36em,
+    spacing: 0.34em,
     [
-      *Symmetric adverse-selection models overstate active exploration by $approx$#core.flow_ratio.* Under symmetric flow ($rho_t in {-theta, +theta}$), anti-informed counterparties in the $H = -1$ state generate an artificial windfall ($+7.5 times$ spread), inflating the active-vs-`noinfo` gap to #core.sym_002_diff at $(theta, kappa) = (0.65, 0.002)$. Realistic *benign-vs-toxic* flow ($rho_t in {0, +theta}$) shrinks this gap *#core.flow_ratio* (#core.sym_002_diff $->$ #core.bt_002_diff, and #core.sym_020_diff $->$ #core.bt_020_diff at $kappa = 0.02$). Even under symmetric flow, lightweight `belief_ucb` recovers *#core.ucb_pct_65–#core.ucb_pct_35* of active DP's gain without solving an active POMDP.
+      *Symmetric adverse-selection models overstate active exploration by $approx$#core.flow_ratio.* Under symmetric flow ($rho_t in {-theta, +theta}$), anti-informed counterparties in $H = -1$ create an artificial windfall ($+7.5 times$ spread), inflating `active` $minus$ `noinfo` to #core.sym_002_diff at $(0.65, 0.002)$. Realistic *benign-vs-toxic* flow ($rho_t in {0, +theta}$) contracts this gap *#core.flow_ratio* (#core.sym_002_diff $->$ #core.bt_002_diff, and #core.sym_020_diff $->$ #core.bt_020_diff at $kappa = 0.02$). Lightweight `belief_ucb` recovers *#core.ucb_pct_65–#core.ucb_pct_35* of active DP's gain without solving a POMDP.
     ],
     [
-      *Tight switching-regime bounds, #core.solver_speedup faster solvers, and stress-resilient filtering.* A Mrs. Gerber + mutual-information fixed-point lower bound captures *#core.tight_min–#core.tight_max* of exact DP partial-information regret across all nine $(theta, kappa)$ cells. Chebyshev-Lobatto belief grids with scalar `noinfo` quadrature cut solver runtime *#core.solver_speedup* (#core.solver_ref_time $->$ #core.solver_cheb_time) and RAM *#core.solver_mem_ratio* (#core.solver_ref_ram $->$ #core.solver_cheb_ram) with lower error (#core.solver_cheb_err vs #core.solver_u641_err). Tempering collapsed pilot posteriors boosts `fixed_duration` stress objective by *#core.stress_gain_lo to #core.stress_gain_hi*.
+      *Tight switching-regime bounds, #core.solver_speedup faster solvers, and stress-resilient filtering.* A Mrs. Gerber + mutual-information fixed-point lower bound captures *#core.tight_min–#core.tight_max* of exact DP partial-information regret across all nine $(theta, kappa)$ cells. Chebyshev-Lobatto belief grids with scalar `noinfo` cut solver runtime *#core.solver_speedup* (#core.solver_ref_time $->$ #core.solver_cheb_time) and RAM *#core.solver_mem_ratio* (#core.solver_ref_ram $->$ #core.solver_cheb_ram) with lower error (#core.solver_cheb_err vs #core.solver_u641_err). Posterior tempering boosts `fixed_duration` stress objective by *#core.stress_gain_lo to #core.stress_gain_hi*.
     ],
     [
-      *Bayes-adaptive control has a sharp two-condition phase boundary.* Compact `int8` policies (*#bayes.ratio_bayes–#bayes.ratio_nf smaller* than dense `float64` Q-tables) and Rao-Blackwellized evaluation (*#bayes.mc_vr_bw–#bayes.mc_vr_kb variance reduction*) reconcile the baseline at *#bayes.ba_minus_wq* exact DP (*#bayes.hedge_share* hedging, *#bayes.active_share* active learning). Across #bayes.n_regimes_total regimes, Bayes-adaptive control materially outperforms Q-MDP only when both an *observability conflict* and *sufficient horizon* hold—reaching *#bayes.peak_sym_ba_wq* (*#bayes.peak_sym_pct* uncertainty cost recovered) under high-$theta$ persistence and *#bayes.bt_t30_ba_wq* to *#bayes.bt_t60_ba_wq* (*#bayes.bt_t30_pct* recovered) under benign-toxic toxicity uncertainty.
+      *Bayes-adaptive control exhibits a sharp two-condition phase boundary.* Compact `int8` policies (*#bayes.ratio_bayes–#bayes.ratio_nf smaller* than dense `float64` Q-tables) and Rao-Blackwellized evaluation (*#bayes.mc_vr_bw–#bayes.mc_vr_kb variance reduction*) reconcile the baseline at *#bayes.ba_minus_wq* exact DP (*#bayes.hedge_share* hedging, *#bayes.active_share* active learning). Across #bayes.n_regimes_total regimes, Bayes-adaptive planning beats Q-MDP materially only under both an *observability conflict* and *sufficient horizon*—reaching *#bayes.peak_sym_ba_wq* (*#bayes.peak_sym_pct* uncertainty cost recovered) and *#bayes.bt_t30_ba_wq*–*#bayes.bt_t60_ba_wq* (*#bayes.bt_t30_pct* recovered) under benign-toxic toxicity uncertainty.
     ],
     [
-      *On transparent CLOBs, public order flow exposes >95% of toxic regimes.* Across #mkt.n_oos_asset_days strict OOS asset-days (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, #mkt.oos_span) at #mkt.latency_ms ms latency and conservative back-of-queue fills, 3-state Bayesian HMM Cartea–Jaimungal (`M1`) beats adaptive EWMA-CJ (`B3`) on *#mkt.n_oos_days/#mkt.n_oos_days OOS days (100% win rate)*, cutting daily PnL SE *#mkt.se_ratio* (#mkt.b3_se $->$ #mkt.m1_se bps/day) and max drawdown *#mkt.dd_cut_pct*, and beats Avellaneda–Stoikov (`B1`) by *#mkt.m1_b1_diff bps/day* ($p = #mkt.m1_b1_p$). Frozen out-of-regime on Q1 2024 Tardis L2 snapshots, `M1` cuts bleed *#mkt.tardis_m1_b3* vs `B3` and *#mkt.tardis_m1_b1* vs `B1`. Private fill feedback (`M2` $minus$ `M1`) yields #mkt.m2_m1_diff #mkt.m2_m1_ci bps/day ($p = #mkt.m2_m1_p$) overall, with #mkt.m2_m1_edge bps/notional better per-fill edge and #mkt.sol_m2_m1 bps/day on thinner `SOLUSDT`.
+      *On transparent CLOBs, public order flow exposes >95% of toxic regimes.* Across the #mkt.n_oos_asset_days\-asset-day crash study (#mkt.oos_span) at #mkt.latency_ms ms and conservative back-of-queue, 3-state HMM Cartea–Jaimungal (`M1`) beats adaptive EWMA-CJ (`B3`) on *#mkt.n_oos_days/#mkt.n_oos_days days*, cutting daily SE *#mkt.se_ratio* and max drawdown *#mkt.dd_cut_pct*, and cuts frozen Q1-2024 Tardis L2 bleed *#mkt.tardis_m1_b3* vs `B3` and *#mkt.tardis_m1_b1* vs `B1`. Private fill updates (`M2` $minus$ `M1`) yield #mkt.m2_m1_diff #mkt.m2_m1_ci bps/day overall (#mkt.m2_m1_edge bps/not edge; #mkt.sol_m2_m1 bps/day on thinner `SOLUSDT`).
+    ],
+    [
+      *Causal cross-asset lead-lag, asymmetric toxic pull-back, and a #cpp.l1_fast_speedup C++20 engine map the exact breakeven frontier.* A zero-dependency C++20 replay kernel matches pure Python bit-for-bit (max diff #cpp.max_diff) at *#cpp.l1_speedup–#cpp.l1_fast_speedup* (L1) and *#cpp.l2_speedup–#cpp.l2_fast_speedup* (L2) speedup (#cpp.m1_ev_s ev/s), running a *#alpha.n_total_asset_days\-asset-day* contiguous walk-forward (#alpha.n_oos_days strict OOS days across Crash, Trend/Squeeze, and Calm) plus a *#front.n_cells\-cell breakeven frontier* in #alpha.elapsed_s. Causal `BTC` $->$ `ETH/SOL` lead-lag + Hawkes alpha (`M3`) and asymmetric one-sided toxic pull-back (`M4`) deliver 5s OOS IC of #alpha.btc_ic (BTC), #alpha.eth_ic (ETH; pure lead-lag #alpha.eth_ll_ic), and #alpha.sol_ic (SOL), beating `B3` on *#alpha.m4_b3_win OOS days (100%)* conservatively (`M4` $minus$ `B3` $= #alpha.m4_b3_diff$ bps/d, $t = #alpha.m4_b3_t$, Max DD #sym.minus#alpha.m4_dd_cut). Bracketing real queue priority between worst-case back-of-queue (`M4` narrows to #front.m4_cons_best_edge bps/not at 0 ms, $-1.0$ bps; $approx$#front.queue_tax bps/not queue tax) and idealized front-of-queue (`M4` reaches *#alpha.m4_opt_edge bps/not / #alpha.m4_opt_mean bps/d* at 50 ms, 0 bps across all three regimes) isolates the exact bridge to positive edge.
     ],
   )
 ]
@@ -360,9 +365,9 @@ Where weak $theta$ or fast switching keeps both candidate models quoting (`kappa
 
 To evaluate regime filtering and private-vs-public execution feedback under real order-book physics, `src/trade_learning/market/` implements a strictly causal, SHA-256-verified event-driven LOB replay across `BTCUSDT`, `ETHUSDT`, and `SOLUSDT` USDT-M perpetual futures:
 
-- *Primary walk-forward dataset (`data.binance.vision`, #mkt.n_binance_asset_days asset-days, `.CHECKSUM` SHA-256 verified):* `bookTicker` + `aggTrades` spanning *Train* (#mkt.train_span: calibrating fill intensity $lambda(delta) = A e^(-kappa delta)$, microprice/OFI alpha, depth-conditioned markouts, and a 3-state Bayesian HMM), *Validation* (#mkt.val_span: selecting a single shared risk aversion $gamma = #mkt.gamma$ on neutral baseline `B3`), and *Strict OOS* (#mkt.oos_span: *#mkt.n_oos_asset_days asset-days / 1.81M 1s steps* covering the Aug 17–18 \$1B liquidation crash).
+- *Baseline flash-crash study (`data.binance.vision`, #mkt.n_binance_asset_days asset-days, `.CHECKSUM` SHA-256 verified):* `bookTicker` + `aggTrades` spanning *Train* (#mkt.train_span: calibrating fill intensity $lambda(delta) = A e^(-kappa delta)$, microprice/OFI alpha, depth-conditioned markouts, and a 3-state Bayesian HMM), *Validation* (#mkt.val_span: selecting a single shared risk aversion $gamma = #mkt.gamma$ on neutral baseline `B3`), and *Strict OOS* (#mkt.oos_span: *#mkt.n_oos_asset_days asset-days / 1.81M 1s steps* covering the Aug 17–18 \$1B liquidation crash).
 - *Out-of-regime L2 queue validation (Tardis 5-level `book_snapshot_5` + `trades`, #mkt.n_tardis_asset_days asset-days):* #mkt.tardis_span across all #mkt.n_symbols assets (median feed latency `4.1 ms`), running the frozen Aug-2023 calibrations completely untouched.
-- *Execution physics & exact reconciliation (`replay.py`):* 1s decision cadence, explicit quote/cancel latency $tau_"lat" = #mkt.latency_ms$ ms (exposing resting quotes to toxic pick-off on $(t_k, t_k + tau_"lat"]$), post-only GTX crossing rejection, conservative back-of-L1/L2 queue depletion vs. optimistic touch-priority upper bound, exchange tick-size rounding, #mkt.order_notional clips, $|q| <= #mkt.max_clips$ clips, and exact pathwise bps waterfall reconciliation (`Net PnL = Spread Capture + 5s Markout + Residual Inventory Drift − Fees − Liquidation`; max error *#mkt.max_recon_err bps/day* across all runs).
+- *Execution physics & exact reconciliation (`replay.py`):* 1s decision cadence, explicit quote/cancel latency $tau_"lat" = #mkt.latency_ms$ ms (exposing resting quotes to toxic pick-off on $(t_k, t_k + tau_"lat"]$), post-only GTX crossing rejection, conservative back-of-L1/L2 queue depletion vs. optimistic touch-priority upper bound, exchange tick-size rounding, #mkt.order_notional clips, $|q| <= #mkt.max_clips$ clips, and exact pathwise bps waterfall reconciliation (`Net PnL = Spread Capture + 5s Markout + Residual Inventory Drift − Fees − Liquidation`; max error *#mkt.max_recon_err bps/day*).
 
 == Empirical Confirmation of Asymmetric Toxicity ($[0, theta_"toxic"]$)
 
@@ -384,7 +389,7 @@ Train-window calibration directly refutes symmetric $plus.minus theta$ adverse s
 
 #qfig(
   "/results/market/figures/fig1_markout_asymmetry.png",
-  [*Figure 1:* OOS realized post-fill markout decay across horizons `0.1s–60s` under conservative 50 ms fills (left) and train-calibrated 3-state HMM adverse-selection intensity (right). Realized adverse selection is strictly nonnegative and jumps #mkt.as_ratio_min–#mkt.as_ratio_max in toxic sweeps, confirming benign-vs-toxic asymmetry rather than symmetric $plus.minus theta$ flow.],
+  [*Figure 1:* OOS realized post-fill markout decay across horizons 0.1s–60s under conservative 50 ms fills (left) and train-calibrated 3-state HMM adverse-selection intensity (right). Realized adverse selection is strictly nonnegative and jumps #mkt.as_ratio_min–#mkt.as_ratio_max in toxic sweeps, confirming benign-vs-toxic asymmetry rather than symmetric $plus.minus theta$ flow.],
   width: 96%,
 )
 
@@ -469,60 +474,138 @@ Four sensitivity checks isolate the microstructure mechanisms governing real-mar
   width: 92%,
 )
 
-#if ext.has_cpp [
-  #block(
-    width: 100%,
-    fill: ice,
-    stroke: (left: 2pt + teal, top: 0.4pt + rule-gray, right: 0.4pt + rule-gray, bottom: 0.4pt + rule-gray),
-    inset: (x: 9pt, y: 5.5pt),
-    breakable: false,
-  )[
-    #text(size: 8.5pt, weight: "bold", fill: navy)[Native C++20 Replay Acceleration (`results/market/cpp_benchmark.json`):]
-    #text(size: 8.4pt)[
-      Verified zero-external-dependency C++20 LOB replay engine achieves *#ext.cpp.speedup* wall-time speedup over the pure-Python reference with maximum numerical discrepancy #ext.cpp.max_diff.
-    ]
-  ]
-]
-
-#if ext.has_fig5 [
-  #qfig(
-    "/results/market/figures/fig5_multi_regime_alpha.png",
-    [*Figure 5:* Extended multi-regime walk-forward alpha evaluation across crash, squeeze, and range-bound regimes.],
-    width: 94%,
-  )
-]
-
-#if ext.has_fig6 [
-  #qfig(
-    "/results/market/figures/fig6_breakeven_frontier.png",
-    [*Figure 6:* Breakeven frontier across quote/cancel latency, maker-fee tier, and queue-priority regime.],
-    width: 94%,
-  )
-]
-
 // ============================================================================
 // SECTION 5
 // ============================================================================
-= Desk Conclusion: When Private Execution Feedback Matters
+= Native C++20 Replay Engine, 32-Day Multi-Regime Alpha & Breakeven Frontier
 
-Synthesizing the information-theoretic bounds, the Chebyshev/Bayes-adaptive phase boundary, and the Binance/Tardis LOB backtests yields a unified desk decision rule:
+== Zero-Dependency C++20 LOB Replay & HMM Accelerator
 
-- *Thick, transparent CLOBs (`BTCUSDT`, `ETHUSDT`):* Dense public L1/L2 and trade feeds—order-flow imbalance, signed trade autocorrelation, realized volatility, and sweep intensity—already expose >95% of toxic-regime transitions. Public Bayesian HMM filtering (`M1`) captures virtually the entire regime-adaptation benefit without incurring the self-censoring exploration trap of opaque synthetic models.
-- *Opaque, thin, or high-latency venues:* Private execution feedback (`M2` / active probing) adds #mkt.m2_m1_edge bps/notional per-fill edge across all three assets and #mkt.sol_m2_m1 bps/day on thinner `SOLUSDT` (#mkt.sol_m2_mean vs #mkt.sol_m1_mean), and becomes economically decisive in the exact phase-boundary regime identified by our theory and Bayes-adaptive solver: *OTC/RFQ dealer streams, dark pools, thin altcoin order books, and high-latency venues* where public feeds cannot substitute for own-fill and own-markout evidence.
+Scaling event-driven LOB evaluation from 21 OOS asset-days to a #alpha.n_oos_asset_days\-asset-day multi-regime walk-forward and a #front.n_cells\-cell breakeven frontier requires native execution speed. `src/trade_learning/market/_fast_replay.cpp` (wired via `native.py` and `setup.py` with `optional=True` and graceful pure-Python fallback) implements the single-pass index builder, online 3-state HMM filter, built-in `B0..M2` quoting loops, precomputed-quotes kernel, and dynamic reservation-schedule kernel in pure ISO C++20 (`<Python.h>` buffer protocol + C++20 STL, Shewchuk exact summation, GIL-released hot loops, `-std=c++20 -O3 -ffp-contract=off -Wall -Wextra -Wpedantic`, zero compiler warnings).
+
+Across both real cached benchmark days (`results/market/cpp_benchmark.json`, Table 11), C++20 matches pure Python *bit-for-bit* (max diff #cpp.max_diff, reconciliation error $<=$ #cpp.l1_recon_usd USD on L1 and #cpp.l2_recon_usd USD on L2), delivering *#cpp.l1_speedup / #cpp.l1_fast_speedup* speedup on Binance L1 (3.50M events) and *#cpp.l2_speedup / #cpp.l2_fast_speedup* on Tardis 5-level L2 (1.74M events), up to #cpp.m1_ev_s events/s on `M1`. The reservation-schedule kernel also matches pure-Python `M3`/`M4` to $< 10^(-11)$, executing the entire #alpha.n_total_asset_days\-asset-day study plus #front.n_cells\-cell frontier in *#alpha.elapsed_s*.
+
+#qtable(
+  caption: [Table 11: Verified C++20 vs. Pure-Python LOB Replay Throughput and Bit-Exact Parity (`results/market/cpp_benchmark.json`).],
+  columns: (1.85fr, auto, auto, auto, auto, auto, auto, auto),
+  align: (left, right, right, right, right, right, right, right),
+  font-size: 7.2pt,
+  header: ([Workload], [Events], [Py (ms)], [C++ Full], [C++ Fast], [Speedup (Full/Fast)], [Peak], [Max Diff]),
+  rows: cpp.rows.map(r => (
+    hl: r.highlight,
+    cells: (r.workload, r.events, r.py_ms, r.cpp_ms, r.fast_ms, strong(r.speedup), r.peak, r.diff),
+  )),
+)
+
+== Strictly Causal Microstructure Alpha & 32-Day Multi-Regime Walk-Forward
+
+To evaluate microstructure alpha and asymmetric toxic defense beyond a single crash week, `src/trade_learning/market/{alpha,strategies,frontier}.py` runs a contiguous *40-day / #alpha.n_total_asset_days\-asset-day* study (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, 120/120 SHA-256 verified): *Train* (#alpha.train_span, 6d, fitting all ridge alpha weights and HMM models) $->$ *Validation* (#alpha.val_span, 2d, freezing $gamma = #alpha.gamma$ and `dir_pull_alpha_z` $= #alpha.dir_pull_z$) $->$ *Strict OOS* (#alpha.oos_span, *#alpha.n_oos_days calendar days / #alpha.n_oos_asset_days asset-days / 8.29M 1s steps*; max reconciliation error #alpha.max_recon_err bps/day) spanning *Crash* (#alpha.n_crash d), *Trend/Squeeze* (#alpha.n_trend d), and *Calm* (#alpha.n_calm d) regimes.
+
+- *Causal alpha suite (`alpha.py`):* Multi-horizon (1s, 3s, 10s) Cont–Kukanov–Stoikov OFI, signed trade imbalance, bivariate self-exciting Hawkes buy/sell arrival intensity, and cross-asset `BTCUSDT` $->$ `ETHUSDT/SOLUSDT` lead-lag strictly enforcing `btc_ts <= target_ts` (verified via real-tape 12:00 UTC scramble prefix-invariance tests). Table 12 confirms strong standalone 5s OOS predictive IC across all three assets.
+- *New strategies (`strategies.py`):* `M3_LeadLagHMM_CJ` adds Train-calibrated lead-lag + OFI/Hawkes reservation-price alpha onto `M1`; `M4_AsymSkewLeadLagHMM_CJ` adds *asymmetric one-sided toxic skew and directional pull-back* (pulling only the exposed side during directional sweeps while continuing to quote passively on the safe side, plus Hawkes burst defense).
+
+#qtable(
+  caption: [Table 12: Standalone 32-Day OOS 5-Second Forward Return Predictive IC (`results/market/multi_regime_alpha_ic.csv`).],
+  columns: (auto, auto, 1.2fr, auto, auto, 1.1fr, auto),
+  align: (left, right, right, right, right, right, right),
+  font-size: 7.5pt,
+  header: ([Asset], [Legacy L1 OFI], [BTC Lead-Lag ($t_"HAC"$)], [Own OFI+Hawkes], [Combined IC], [$t_"HAC"$ ($p$-val)], [D10$-$D1 (bps)]),
+  rows: alpha.ic_rows.map(r => (
+    hl: false,
+    cells: (strong(r.symbol), r.legacy, r.lead_lag, r.own, strong(r.combined), r.t_p, strong(r.d10_d1)),
+  )),
+)
+
+#qtable(
+  caption: [Table 13: 32-Day Multi-Regime OOS Portfolio Ladder (50 ms Latency, 0 bps Maker Fee; Conservative vs. Optimistic Upper Bound).],
+  columns: (1.55fr, auto, auto, auto, auto, auto, auto, auto),
+  align: (left, right, right, right, right, right, right, right),
+  font-size: 7.3pt,
+  header: (
+    [Strategy], [Cons. (bps/d)], [HAC SE], [Max DD], [Cons. (bp/not)],
+    [Opt. (bps/d)], [Opt. (bp/not)], [Opt. 5s Mk],
+  ),
+  rows: alpha.oos_rows.map(r => (
+    hl: r.highlight,
+    cells: (
+      if r.highlight { strong(r.strategy) } else { r.strategy },
+      if r.highlight { strong(r.cons_mean) } else { r.cons_mean },
+      r.cons_se, r.cons_dd, r.cons_edge,
+      if r.highlight { strong(r.opt_mean) } else { r.opt_mean },
+      if r.highlight { strong(r.opt_edge) } else { r.opt_edge },
+      r.opt_mk5s,
+    ),
+  )),
+)
+
+Every layer produces statistically decisive 32-day paired OOS gains under conservative back-of-queue (`M1` $minus$ `B3` $= #alpha.m1_b3_diff$ bps/d, $t = #alpha.m1_b3_t, p = #alpha.m1_b3_p$; `M3` $minus$ `M1` $= #alpha.m3_m1_diff$, $t = #alpha.m3_m1_t, p = #alpha.m3_m1_p$; `M4` $minus$ `M3` $= #alpha.m4_m3_diff$, $t = #alpha.m4_m3_t, p = #alpha.m4_m3_p$; *`M4` $minus$ `B3` $= #alpha.m4_b3_diff$ bps/d, $t = #alpha.m4_b3_t, p = #alpha.m4_b3_p$, #alpha.m4_b3_win = 100% win rate*, cutting Max DD *#sym.minus#alpha.m4_dd_cut* and SE *#alpha.m4_se_ratio*). Under the idealized queue-priority (`optimistic`) upper bound with zero rebate, `M3` (*#alpha.m3_opt_mean bps/d*, *#alpha.m3_opt_edge bps/not*) and `M4` (*#alpha.m4_opt_mean bps/d*, *#alpha.m4_opt_edge bps/not*, 5s markout *#alpha.m4_opt_mk5s bps*) cross cleanly positive across *all three regimes* (Crash #alpha.m4_crash_opt, Trend/Squeeze #alpha.m4_trend_opt, Calm #alpha.m4_calm_opt bps/d; `M4` $minus$ `M3` $= #alpha.m4_m3_opt_diff$, $t = #alpha.m4_m3_opt_t$; Figure 5).
+
+#qfig(
+  "/results/market/figures/fig5_multi_regime_alpha.png",
+  [*Figure 5:* 32-day multi-regime OOS cumulative PnL under conservative back-of-queue (A) and idealized queue-priority (B) at 50 ms / 0 bps fee, regime-stratified daily conservative PnL with 95% HAC CIs across Crash, Trend/Squeeze, and Calm days (C), and standalone causal 5s OOS predictive IC across assets (D).],
+  width: 75%,
+)
+
+== #front.n_cells\-Cell Breakeven Frontier & Component Attribution Bridge
+
+Sweeping `latency_ms` $in {0, 5, 10, 20, 50, 100}$ $times$ `maker_fee_bps` $in {-1.0, -0.5, 0.0, +1.0}$ $times$ `{conservative, optimistic}` $times$ `{B3, M1, M3, M4}` maps *#front.n_cells strictly monotonic cells* (*#front.n_positive/#front.n_cells positive*, `results/market/breakeven_frontier.json`, max reconciliation error $<=$ #front.max_recon_err bps/day; Table 14 & Figure 6).
+
+#qtable(
+  caption: [Table 14: Exact Component Attribution Bridge from Baseline `B3` to Positive OOS Edge (32 OOS Days, `breakeven_frontier.json`).],
+  columns: (1.75fr, auto, auto, auto, auto, auto),
+  align: (left, right, right, right, right, center),
+  font-size: 7.5pt,
+  header: ([Attribution Stage], [Net Edge (bp/not)], [$Delta$ Edge], [Daily PnL (bp/d)], [$Delta$ Daily PnL], [Breakeven?]),
+  rows: front.bridge_rows.map(r => (
+    hl: r.highlight,
+    cells: (
+      if r.highlight { strong(r.stage) } else { r.stage },
+      if r.highlight { strong(r.edge) } else { r.edge },
+      r.d_edge,
+      if r.highlight { strong(r.pnl) } else { r.pnl },
+      r.d_pnl,
+      if r.highlight { strong(r.crosses) } else { r.crosses },
+    ),
+  )),
+)
+
+#block(breakable: false)[
+  *Honest framing of fill-priority bounds.* Live exchange queue priority sits strictly between the two brackets:
+  - *Worst-case back-of-queue (`conservative`):* Requiring the entire visible touch queue to clear imposes an exact *$approx$#front.queue_tax bps/notional* queue adverse-selection tax. Even at 0 ms latency and $-1.0$ bps maker rebate, `M4` narrows to *#front.m4_cons_best_edge bps/not* (#front.m4_cons_best_pnl bps/d, #front.m4_cons_best_win positive days, breakeven fee #front.m4_cons_best_be bps)—demonstrating that unprioritized back-of-queue quoting requires rebates above $approx$1.04 bps on thick perpetuals.
+  - *Idealized front-of-queue (`optimistic` upper bound):* Represents immediate queue priority (and its high daily consistency reflects zero queue tax, not live-executable net Sharpe). Under this upper bound, `M3` and `M4` cross cleanly positive across all latencies 0–100 ms even at 0.0 bps zero rebate (`M4` at 5 ms, 0 bps: *#front.m4_opt_5_0_edge bps/not / #front.m4_opt_5_0_pnl bps/d*; at $-0.5$ bps VIP rebate: *#front.m4_opt_5_reb_edge bps/not / #front.m4_opt_5_reb_pnl bps/d*), while unenhanced `B3` ($-0.348$ bp/not) and `M1` ($-0.364$ bp/not) stay negative—proving that *both* causal alpha + asymmetric pull-back *and* queue priority (or VIP rebates) are jointly necessary.
+]
+
+#qfig(
+  "/results/market/figures/fig6_breakeven_frontier.png",
+  [*Figure 6:* 192-cell breakeven frontier for `M4` under conservative back-of-queue (A) vs. optimistic queue-priority upper bound (B), latency-curve crossing across strategies (C), and the exact 7-stage component attribution bridge from baseline `B3` to positive edge (D).],
+  width: 86%,
+)
+
+// ============================================================================
+// SECTION 6
+// ============================================================================
+= Desk Conclusion: Private Feedback, Causal Alpha & Queue Priority
+
+Synthesizing the information-theoretic bounds, the Chebyshev/Bayes-adaptive phase boundary, and the 40-day Binance/Tardis LOB backtests yields a unified desk decision framework:
+
+- *Thick, transparent CLOBs (`BTCUSDT`, `ETHUSDT`):* Dense public L1/L2 and trade feeds—multi-horizon OFI, signed trade autocorrelation, realized volatility, and sweep intensity—expose >95% of toxic-regime transitions. Public Bayesian HMM filtering (`M1`) captures virtually the entire regime-adaptation benefit without incurring the self-censoring exploration trap of opaque synthetic models.
+- *Opaque, thin, or high-latency venues:* Private execution feedback (`M2` / active probing) improves per-fill edge by #mkt.m2_m1_edge bps/notional in the flash-crash window (#mkt.sol_m2_m1 bps/d on thinner `SOLUSDT`) and adds #alpha.m2_m1_opt_diff bps/d ($p = #alpha.m2_m1_opt_p$) under 32-day queue-priority fills, becoming economically decisive in the exact phase-boundary region identified by our theory and Bayes-adaptive solver: *OTC/RFQ dealer streams, dark pools, thin altcoin books, and high-latency venues*.
+- *Crossing breakeven on thick perpetual CLOBs* requires stacking three orthogonal levers isolated by our 192-cell frontier: (1) *HMM toxic defense + asymmetric one-sided pull-back* (`M4` $minus$ `B3` $= #alpha.m4_b3_diff$ bps/d conservative, 100% win rate), (2) *strictly causal cross-asset lead-lag & Hawkes alpha* (lifting zero-rebate queue-priority edge from $-0.364$ to #alpha.m4_opt_edge bps/not), and (3) *queue priority / VIP maker rebates* to clear the $approx$#front.queue_tax bps/not back-of-queue adverse-selection tax.
 
 // ============================================================================
 // REFERENCES
 // ============================================================================
-#block(breakable: false, above: 0.75em)[
-  #text(size: 10.2pt, weight: "bold", fill: navy)[References]
+#block(breakable: false, above: 0.70em)[
+  #text(size: 10.1pt, weight: "bold", fill: navy)[References]
   #v(-3pt)
   #line(length: 100%, stroke: 0.6pt + rgb("#D8E2EC"))
   #v(2.5pt)
-  #set text(size: 7.9pt, fill: slate)
-  #set par(leading: 0.44em, spacing: 0.28em, hanging-indent: 1.2em)
+  #set text(size: 7.85pt, fill: slate)
+  #set par(leading: 0.43em, spacing: 0.26em, hanging-indent: 1.2em)
   + Avellaneda, M., & Stoikov, S. (2008). High-frequency trading in a limit order book. _Quantitative Finance_, 8(3), 217–224.
   + Cartea, Á., Jaimungal, S., & Penalva, J. (2015). _Algorithmic and High-Frequency Trading_. Cambridge University Press.
   + Cesa-Bianchi, N., Cesari, T., Colomboni, R., Foscari, L., & Pathak, V. (2025). Market making without regret. _arXiv:2411.13993_.
+  + Cont, R., Kukanov, A., & Stoikov, S. (2014). The price impact of order book events. _Journal of Financial Econometrics_, 12(1), 47–88.
   + Kaufmann, E., Cappé, O., & Garivier, A. (2016). On the complexity of best-arm identification in multi-armed bandit models. _JMLR_, 17(1), 1–42.
   + Lattimore, T., & Szepesvári, C. (2019). An information-theoretic approach to minimax regret in partial monitoring. _arXiv:1902.00470_.
   + Wyner, A. D., & Ziv, J. (1973). A theorem on the entropy of certain binary sequences and applications: Part I. _IEEE Trans. Information Theory_, 19(6), 769–772.
