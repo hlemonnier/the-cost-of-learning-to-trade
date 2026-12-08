@@ -1,6 +1,7 @@
 """Repository hygiene: Markdown links, leak/AI-residue guard, bloat limits, and packaging checks."""
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 import re
 import subprocess
@@ -11,10 +12,11 @@ from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEXT_SUFFIXES = frozenset({
-    ".md", ".py", ".json", ".toml", ".tex", ".txt", ".csv", ".tsv", ".yml", ".yaml", ".cff", ".svg",
+    ".md", ".py", ".json", ".toml", ".tex", ".typ", ".txt", ".csv", ".tsv", ".yml", ".yaml", ".cff", ".svg",
 })
 TEXT_NAMES = frozenset({"LICENSE", ".gitignore"})
 MAX_TRACKED_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB per tracked file
+MAX_REPORT_PDF_BYTES = 1_500_000  # 1.5 MB publication PDF cap
 
 # Built dynamically so this test file itself is scanned with zero exemptions.
 FORBIDDEN_PATTERNS = (
@@ -127,6 +129,44 @@ class TestRepositoryDocHygiene(unittest.TestCase):
         ruff_lint = pyproject["tool"]["ruff"]["lint"]
         self.assertEqual(ruff_lint["select"], ["E", "F"])
         self.assertFalse(ruff_lint.get("per-file-ignores"), "Ruff per-file E/F suppressions are forbidden")
+
+    def test_report_consolidation_pdf_and_builder_payload(self):
+        tracked_report = sorted(
+            rel for rel in _git_tracked_files() if rel.startswith("report/")
+        )
+        expected_report = [
+            "report/Cost_of_Learning_to_Trade.pdf",
+            "report/RESEARCH_REPORT.md",
+            "report/build_pdf.py",
+            "report/paper.typ",
+        ]
+        self.assertEqual(
+            tracked_report,
+            expected_report,
+            f"Unexpected or missing files in consolidated report/: {tracked_report}",
+        )
+
+        pdf_path = REPO_ROOT / "report" / "Cost_of_Learning_to_Trade.pdf"
+        self.assertTrue(pdf_path.is_file())
+        pdf_head = pdf_path.read_bytes()[:5]
+        self.assertEqual(pdf_head, b"%PDF-", "Compiled report is not a valid PDF")
+        pdf_size = pdf_path.stat().st_size
+        self.assertLessEqual(
+            pdf_size,
+            MAX_REPORT_PDF_BYTES,
+            f"Report PDF ({pdf_size:,d} bytes) exceeds {MAX_REPORT_PDF_BYTES:,d}-byte cap",
+        )
+
+        builder_path = REPO_ROOT / "report" / "build_pdf.py"
+        spec = importlib.util.spec_from_file_location("report_build_pdf", builder_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        payload = module.build_payload()
+        self.assertEqual(set(payload.keys()), {"core", "bayes", "market", "ext"})
+        self.assertEqual(len(payload["core"]["bounds_rows"]), 9)
+        self.assertGreaterEqual(len(payload["market"]["oos_rows"]), 6)
+        self.assertGreaterEqual(payload["bayes"]["n_regimes_total"], 20)
 
 
 if __name__ == "__main__":

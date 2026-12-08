@@ -83,3 +83,15 @@ python -m trade_learning.run --profile full \
   --out outputs/reproduction/full \
   --cache outputs/control_cache/reproduction_full
 ```
+
+## 5. Rebuilding the Research Paper PDF (Deterministic, Zero-TeX)
+
+`report/build_pdf.py` compiles [report/paper.typ](report/paper.typ) directly from the verified JSON/CSV metrics and figures in `results/` using Typst's self-contained Python wheel and embedded fonts (under 1 second, byte-for-byte deterministic, no TeX distribution required):
+
+```bash
+# Zero-install invocation via uvx
+uvx --from typst python report/build_pdf.py --check-determinism
+
+# Or with typst installed in the active environment (pip install typst)
+python report/build_pdf.py --check-determinism
+```

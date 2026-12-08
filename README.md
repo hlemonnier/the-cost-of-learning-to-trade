@@ -16,6 +16,7 @@
 </p>
 
 <p align="center">
+  <a href="report/Cost_of_Learning_to_Trade.pdf">Research Paper (PDF)</a> ·
   <a href="report/RESEARCH_REPORT.md">Unified Research Report</a> ·
   <a href="docs/model_spec.md">Model Specification</a> ·
   <a href="docs/mathematical_appendix.md">Mathematical Appendix</a> ·
@@ -82,7 +83,7 @@ Equal-weight 3-asset portfolio (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`) across 7 strict
 | **`kappa_theta75_k25_T60`** | sym | `(0.75, 0.002)` vs `(0.75, 0.25)` | 60 | **+0.06379** | **32.7%** | 89.5× |
 | **`bt_uncertain_theta_T30`** | b/t | `(0.05, 0.002)` vs `(0.75, 0.002)` | 30 | **+0.03208** | **31.6%** | 90.9× |
 
-Read the complete unified analysis in [report/RESEARCH_REPORT.md](report/RESEARCH_REPORT.md).
+Read the complete unified analysis in [report/RESEARCH_REPORT.md](report/RESEARCH_REPORT.md) or the compiled [Research Paper PDF](report/Cost_of_Learning_to_Trade.pdf).
 
 ---
 
@@ -122,7 +123,7 @@ See [REPRODUCING.md](REPRODUCING.md) for non-editable wheel installation, pinned
 | [src/trade_learning/market/](src/trade_learning/market/) | SHA-256 Binance Vision & Tardis L2 loader, causal latency/queue LOB replay, asymmetric toxicity HMM calibration, AS/CJ/EWMA-CJ/HMM strategies, Newey-West HAC metrics & plots |
 | [tests/](tests/) | Automated invariants, core upgrades, Bayes-adaptive math, zero-leakage market replay, and strict repo hygiene tests |
 | [results/](results/) | Verified benchmark JSON/CSV summaries and publication market microstructure figures |
-| [report/](report/) | [Unified Quant Research Report](report/RESEARCH_REPORT.md) |
+| [report/](report/) | [Research Paper PDF](report/Cost_of_Learning_to_Trade.pdf), [Unified Quant Research Report](report/RESEARCH_REPORT.md), and deterministic Typst PDF builder ([build_pdf.py](report/build_pdf.py)) |
 | [docs/](docs/) | [Model specification](docs/model_spec.md) and [mathematical proofs appendix](docs/mathematical_appendix.md) |
 | [verification/](verification/) | Standalone cold-cache pipeline, environment, theory, control, and mechanism verifiers |
 

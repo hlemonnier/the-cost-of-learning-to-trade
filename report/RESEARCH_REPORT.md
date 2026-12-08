@@ -1,5 +1,7 @@
 # The Cost of Learning to Trade: Regime Filtering, Bayes-Adaptive Control, and Real-Market Adverse Selection
 
+> **Publication PDF:** [Cost_of_Learning_to_Trade.pdf](Cost_of_Learning_to_Trade.pdf) (deterministically compiled from `results/` via [build_pdf.py](build_pdf.py) + [paper.typ](paper.typ)) · **Model Specification:** [docs/model_spec.md](../docs/model_spec.md) · **Mathematical Proofs:** [docs/mathematical_appendix.md](../docs/mathematical_appendix.md)
+
 **Executive Summary.** A market maker's quotes simultaneously generate inventory risk and execution feedback. This study investigates when paying for execution information is economically optimal—from exact information-theoretic lower bounds and dynamic programming in controlled hidden-regime markets, through a full Bayes-adaptive phase boundary, to a walk-forward limit-order-book (LOB) backtest on Binance USDT-M perpetual futures and Tardis 5-level L2 order-book snapshots.
 
 Four quantitative conclusions emerge:
