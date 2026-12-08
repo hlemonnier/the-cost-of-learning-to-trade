@@ -1087,7 +1087,7 @@ def generate_multi_regime_figures(
             "grid.alpha": 0.25,
             "axes.spines.top": False,
             "axes.spines.right": False,
-            "figure.dpi": 150,
+            "figure.dpi": 120,
         }
     )
 
@@ -1403,31 +1403,32 @@ def generate_multi_regime_figures(
         bbox_to_anchor=(0.5, -0.17),
     )
 
-    # Panel D: Component Attribution Bridge (bps/notional)
+    # Panel D: Component Attribution Bridge (bps/notional + bps/day annotation)
     if bridge:
         b_labels = [str(b["stage"]) for b in bridge]
         b_vals = [float(b["net_pnl_bps_notional"]) for b in bridge]
+        b_days = [float(b["mean_net_pnl_bps_day"]) for b in bridge]
         y_b = np.arange(len(b_labels))
         bar_cols = ["#10b981" if v > 0.0 else "#ef4444" for v in b_vals]
         ax_brg.barh(y_b, b_vals, color=bar_cols, alpha=0.86, height=0.62)
         ax_brg.axvline(0.0, color="#111827", linewidth=1.0)
-        for yi, v in enumerate(b_vals):
+        for yi, (v, d_bps) in enumerate(zip(b_vals, b_days)):
             offset = 0.03 if v >= 0 else -0.03
             ax_brg.text(
                 v + offset,
                 yi,
-                f"{v:+.2f}bp",
+                f"{v:+.2f}bp ({d_bps:+.0f}/d)",
                 va="center",
                 ha="left" if v >= 0 else "right",
-                fontsize=7.8,
+                fontsize=7.3,
                 fontweight="bold" if v > 0 else "normal",
             )
         ax_brg.set_yticks(y_b)
         ax_brg.set_yticklabels(b_labels, fontsize=8.0)
         ax_brg.invert_yaxis()
-        lim = max(1.2, max(abs(v) for v in b_vals) * 1.28)
+        lim = max(1.55, max(abs(v) for v in b_vals) * 1.65)
         ax_brg.set_xlim(-lim, lim)
-        ax_brg.set_xlabel("OOS Net PnL (bps per traded notional)")
+        ax_brg.set_xlabel("OOS Net PnL (bps/notional; bps/day in parentheses)")
         ax_brg.set_title("D. Component Attribution Bridge to Positive Edge")
 
     fig.tight_layout()
@@ -1774,21 +1775,62 @@ def run_multi_regime_frontier_study(
         frontier_cells, base_latency_ms=base_latency_ms, low_latency_ms=low_lat
     )
 
-    # Save compact CSVs
-    pd.DataFrame(oos_cons_base).to_csv(
-        out_path / "multi_regime_daily_conservative.csv", index=False
+    # Save compact CSVs (12-digit precision preserves exact <1e-10 waterfall
+    # reconciliation directly from CSV while keeping results/market/ < 2.4 MB)
+    daily_cols = [
+        "symbol",
+        "date",
+        "regime",
+        "strategy",
+        "traded_notional_usd",
+        "net_pnl_usd",
+        "spread_capture_usd",
+        "markout_pnl_usd",
+        "residual_inventory_pnl_usd",
+        "fees_usd",
+        "liquidation_cost_usd",
+        "reconciliation_error_usd",
+        "reconciliation_error_bps_day",
+        "net_pnl_bps_day",
+        "net_pnl_bps_notional",
+        "spread_capture_bps_notional",
+        "markout_bps_notional",
+        "residual_inventory_bps_notional",
+        "fees_bps_notional",
+        "liquidation_bps_notional",
+        "maker_fills",
+        "taker_fills",
+        "latency_pickoff_fills",
+        "fill_rate",
+        "mean_abs_inventory_clips",
+        "max_abs_inventory_clips",
+        "avg_holding_time_s",
+        "markout_5000ms_bps",
+    ]
+    pd.DataFrame(oos_cons_base)[daily_cols].to_csv(
+        out_path / "multi_regime_daily_conservative.csv",
+        index=False,
+        float_format="%.12g",
     )
-    pd.DataFrame(oos_opt_base).to_csv(
-        out_path / "multi_regime_daily_optimistic.csv", index=False
+    pd.DataFrame(oos_opt_base)[daily_cols].to_csv(
+        out_path / "multi_regime_daily_optimistic.csv",
+        index=False,
+        float_format="%.12g",
     )
     pd.DataFrame([asdict(c) for c in contrasts]).to_csv(
-        out_path / "multi_regime_contrasts.csv", index=False
+        out_path / "multi_regime_contrasts.csv",
+        index=False,
+        float_format="%.12g",
     )
     pd.DataFrame([asdict(r) for r in ic_reports]).to_csv(
-        out_path / "multi_regime_alpha_ic.csv", index=False
+        out_path / "multi_regime_alpha_ic.csv",
+        index=False,
+        float_format="%.12g",
     )
     pd.DataFrame([asdict(c) for c in frontier_cells]).to_csv(
-        out_path / "breakeven_frontier.csv", index=False
+        out_path / "breakeven_frontier.csv",
+        index=False,
+        float_format="%.12g",
     )
 
     figures: list[str] = []
@@ -1814,8 +1856,33 @@ def run_multi_regime_frontier_study(
         default=0.0,
     )
 
-    # Identify exact breakeven crossing cells
-    positive_cells = [asdict(c) for c in frontier_cells if c.crosses_breakeven]
+    # Identify exact breakeven crossing summary (full 192 cells stored in cells)
+    breakeven_thresholds: dict[str, dict[str, float]] = {}
+    for st in FRONTIER_STRATEGIES:
+        breakeven_thresholds[st] = {}
+        for fm in FRONTIER_FILL_MODELS:
+            sub = [
+                c
+                for c in frontier_cells
+                if c.strategy == st
+                and c.fill_model == fm
+                and c.latency_ms == base_latency_ms
+                and abs(c.maker_fee_bps) < 1e-9
+            ]
+            if sub:
+                breakeven_thresholds[st][fm] = sub[0].breakeven_maker_fee_bps
+
+    def _compact_floats(obj: object) -> object:
+        if isinstance(obj, float):
+            if obj == 0.0 or abs(obj) < 1e-6:
+                return obj
+            return float(f"{obj:.11g}")
+        if isinstance(obj, dict):
+            return {k: _compact_floats(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_compact_floats(v) for v in obj]
+        return obj
+
     sha_all_verified = all(
         bool(p.get("checksum_verified", False)) for p in provenance.values()
     )
@@ -1869,6 +1936,7 @@ def run_multi_regime_frontier_study(
         },
     }
 
+    n_positive = sum(1 for c in frontier_cells if c.crosses_breakeven)
     frontier_payload = {
         "mode": mode,
         "symbols": list(symbols),
@@ -1879,17 +1947,19 @@ def run_multi_regime_frontier_study(
         "strategies": list(FRONTIER_STRATEGIES),
         "max_reconciliation_error_bps_day": max_frontier_recon,
         "component_attribution_bridge": bridge,
+        "breakeven_maker_fee_50ms_bps": breakeven_thresholds,
         "n_frontier_cells": len(frontier_cells),
-        "n_positive_cells": len(positive_cells),
-        "positive_breakeven_cells": positive_cells,
+        "n_positive_cells": n_positive,
         "cells": [asdict(c) for c in frontier_cells],
     }
 
     (out_path / "multi_regime_summary.json").write_text(
-        json.dumps(multi_regime_summary, indent=2) + "\n", encoding="utf-8"
+        json.dumps(_compact_floats(multi_regime_summary), separators=(",", ":")) + "\n",
+        encoding="utf-8",
     )
     (out_path / "breakeven_frontier.json").write_text(
-        json.dumps(frontier_payload, indent=2) + "\n", encoding="utf-8"
+        json.dumps(_compact_floats(frontier_payload), separators=(",", ":")) + "\n",
+        encoding="utf-8",
     )
     return {
         "multi_regime": multi_regime_summary,
