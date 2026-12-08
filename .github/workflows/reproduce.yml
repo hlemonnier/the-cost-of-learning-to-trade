@@ -19,12 +19,20 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - name: Install package and dev tools
-        run: python -m pip install -e ".[dev]"
+      - name: Install package with required C++20 extension and dev tools
+        env:
+          TCLT_REQUIRE_CPP: '1'
+        run: |
+          python -m pip install -e ".[dev]" typst
+          python -c "from trade_learning.market.native import HAS_CPP_EXT, BACKEND; assert HAS_CPP_EXT and BACKEND == 'cpp', (HAS_CPP_EXT, BACKEND)"
       - name: Lint Python sources with Ruff (strict E/F, zero ignores)
-        run: ruff check src tests verification report
-      - name: Run full offline test suite (invariants, core, bayes-adaptive, market, hygiene)
+        run: ruff check src tests verification report setup.py
+      - name: Run full offline test suite (invariants, core, bayes-adaptive, market, C++20 parity, hygiene)
         run: python -m pytest -v -W error tests/
+      - name: Verify deterministic PDF build matches committed paper
+        run: |
+          python report/build_pdf.py --check-determinism --out /tmp/rebuilt_paper.pdf
+          cmp -s /tmp/rebuilt_paper.pdf report/Cost_of_Learning_to_Trade.pdf
 
   cold-reproduction:
     runs-on: ubuntu-latest
@@ -35,8 +43,12 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - name: Install non-editable wheel
-        run: python -m pip install .
+      - name: Install non-editable wheel with C++20 extension
+        env:
+          TCLT_REQUIRE_CPP: '1'
+        run: |
+          python -m pip install .
+          python -c "from trade_learning.market.native import HAS_CPP_EXT, BACKEND; assert HAS_CPP_EXT and BACKEND == 'cpp', (HAS_CPP_EXT, BACKEND)"
       - name: Repeat smoke pipeline with separate cold caches
         run: python verification/verify_pipeline.py --out outputs/reproduction/pipeline
       - name: Export repeatable evidence
