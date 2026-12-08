@@ -138,12 +138,12 @@ To test regime filtering and private-vs-public execution feedback under real mar
 
 ### 4.2 Empirical Confirmation of Asymmetric Toxicity (`[0, theta_toxic]`)
 
-Train-window calibration directly refutes symmetric $\pm\theta$ adverse selection: real market flow switches across persistent **Benign**, **Active**, and **Toxic-Sweep** regimes whose conditional adverse selection is strictly nonnegative and jumps **2.8× to 14.6×** between calm and toxic states (`results/market/summary.json`):
+Train-window calibration directly refutes symmetric $\pm\theta$ adverse selection: real market flow switches across persistent **Benign**, **Active**, and **Toxic-Sweep** regimes whose conditional adverse selection is strictly nonnegative and jumps **2.8× to 14.9×** between calm and toxic states (`results/market/summary.json`):
 
 | Asset (Train `Aug 12–14`) | Median Spread (bps) | $\sigma$ (bps/$\sqrt{\text{s}}$) | $\kappa$ ($\text{bps}^{-1}$) | Static AS (bps) | HMM Benign / Active / Toxic AS (bps) | Toxic/Benign Ratio |
 |:--|---:|---:|---:|---:|---|---:|
-| `BTCUSDT` | 0.034 | 0.206 | 1.244 | 0.028 | `0.007 / 0.032 / 0.102` | **14.6×** |
-| `ETHUSDT` | 0.054 | 0.187 | 1.467 | 0.037 | `0.012 / 0.042 / 0.115` | **9.6×** |
+| `BTCUSDT` | 0.034 | 0.206 | 1.244 | 0.028 | `0.007 / 0.032 / 0.102` | **14.9×** |
+| `ETHUSDT` | 0.054 | 0.187 | 1.467 | 0.037 | `0.012 / 0.042 / 0.115` | **9.5×** |
 | `SOLUSDT` | 0.407 | 0.684 | 0.920 | 0.313 | `0.178 / 0.271 / 0.501` | **2.8×** |
 
 ![Depth-conditioned markout curves and empirical toxicity asymmetry](../results/market/figures/fig1_markout_asymmetry.png)
@@ -262,7 +262,7 @@ Sweeping `latency_ms ∈ {0, 5, 10, 20, 50, 100}` × `maker_fee_bps ∈ {-1.0, -
 
 **Honest interpretation of fill-priority bounds.** Live exchange queue priority lies strictly between our two brackets:
 - *Worst-case back-of-queue (`conservative`):* Every fill requires the entire visible touch queue to clear behind the strategy, imposing an exact **`~1.41 bps/notional`** queue adverse-selection tax (`M4 @ 5ms`: `-1.047 -> +0.364 bps/not`). Even at `0 ms` latency and `-1.0 bps` maker rebate, `M4` reaches `-0.037 bps/not` (`-4.32 bps/day`, `43.8%` positive days, breakeven fee `-1.037 bps`) — proving that unprioritized back-of-queue quoting cannot clear breakeven on thick perpetuals without rebates exceeding `~1.04 bps`.
-- *Idealized front-of-queue (`optimistic`):* Represents an upper bound where quotes achieve immediate queue priority (and its headline daily consistency reflects zero queue tax, not live-executable net Sharpe). Under this upper bound, `M3` (`+0.245..+0.266 bps/not`) and `M4` (`+0.340..+0.365 bps/not`, `+328.95 bps/day` at `5 ms, 0 bps` and `+781.01 bps/day` at `-0.5 bps` VIP rebate) cross cleanly positive across all latencies `0..100 ms` with zero maker rebate, while unenhanced `B3` (`-0.348 bps/not`) and `M1` (`-0.364 bps/not`) remain negative—demonstrating that **both** causal alpha/asymmetric toxic defense **and** queue priority (or VIP maker rebates) are jointly required to cross breakeven.
+- *Idealized front-of-queue (`optimistic`):* Represents an upper bound where quotes achieve immediate queue priority (and its headline daily consistency reflects zero queue tax, not live-executable net Sharpe). Under this upper bound, `M3` (`+0.229..+0.266 bps/not`) and `M4` (`+0.338..+0.365 bps/not`, `+328.95 bps/day` at `5 ms, 0 bps` and `+781.01 bps/day` at `-0.5 bps` VIP rebate) cross cleanly positive across all latencies `0..100 ms` with zero maker rebate, while unenhanced `B3` (`-0.348 bps/not`) and `M1` (`-0.364 bps/not`) remain negative—demonstrating that **both** causal alpha/asymmetric toxic defense **and** queue priority (or VIP maker rebates) are jointly required to cross breakeven.
 
 ![192-cell breakeven frontier across latency, maker fee, queue priority, and component attribution bridge](../results/market/figures/fig6_breakeven_frontier.png)
 
