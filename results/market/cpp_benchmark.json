@@ -1,0 +1,263 @@
+{
+  "metadata": {
+    "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "compiler_flags": [
+      "-std=c++20",
+      "-O3",
+      "-ffp-contract=off",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic"
+    ],
+    "python_version": "3.12.11",
+    "numpy_version": "2.5.5",
+    "platform": "macOS-27.3-arm64-arm-64bit",
+    "machine": "arm64",
+    "has_cpp_ext": true,
+    "backend": "cpp",
+    "config": {
+      "decision_interval_ms": 1000,
+      "latency_ms": 50,
+      "fill_model": "conservative",
+      "maker_fee_bps": 0.0,
+      "taker_fee_bps": 2.5
+    },
+    "calibration_train_day": "BTCUSDT 2023-08-12",
+    "timing_method": "median wall-clock ms (2 Python reps, 7 C++20 reps after warmup)"
+  },
+  "binance_l1_day": {
+    "symbol": "BTCUSDT",
+    "date": "2023-08-17",
+    "source": "binance_vision_um",
+    "has_l2": false,
+    "n_l2_levels": 1,
+    "n_quotes": 1339953,
+    "n_trades": 2162862,
+    "total_events": 3502815,
+    "n_steps": 86400,
+    "build_replay_index": {
+      "python_ms": 167.565,
+      "cpp_ms": 16.487,
+      "speedup_x": 10.16,
+      "cpp_events_per_sec": 212453308,
+      "max_array_diff": 0.0
+    },
+    "strategies": {
+      "B0_StaticTouch": {
+        "python_ms": 2074.314,
+        "cpp_ms": 88.03,
+        "cpp_fast_ms": 22.039,
+        "speedup_x": 23.56,
+        "speedup_fast_x": 94.12,
+        "python_events_per_sec": 1688662,
+        "cpp_events_per_sec": 39791226,
+        "cpp_fast_events_per_sec": 158935908,
+        "maker_fills": 26938,
+        "latency_pickoff_fills": 1106,
+        "reconciliation_error_usd": 0.0,
+        "max_py_vs_cpp_diff": 0.0
+      },
+      "B1_AvellanedaStoikov": {
+        "python_ms": 1872.84,
+        "cpp_ms": 36.447,
+        "cpp_fast_ms": 14.327,
+        "speedup_x": 51.39,
+        "speedup_fast_x": 130.72,
+        "python_events_per_sec": 1870322,
+        "cpp_events_per_sec": 96108184,
+        "cpp_fast_events_per_sec": 244489771,
+        "maker_fills": 16319,
+        "latency_pickoff_fills": 762,
+        "reconciliation_error_usd": 3.637978807091713e-12,
+        "max_py_vs_cpp_diff": 0.0
+      },
+      "B2_StaticCarteaJaimungal": {
+        "python_ms": 2083.467,
+        "cpp_ms": 46.77,
+        "cpp_fast_ms": 22.238,
+        "speedup_x": 44.55,
+        "speedup_fast_x": 93.69,
+        "python_events_per_sec": 1681243,
+        "cpp_events_per_sec": 74894484,
+        "cpp_fast_events_per_sec": 157512481,
+        "maker_fills": 15839,
+        "latency_pickoff_fills": 750,
+        "reconciliation_error_usd": 2.1827872842550278e-11,
+        "max_py_vs_cpp_diff": 0.0
+      },
+      "B3_AdaptiveEWMA_CJ": {
+        "python_ms": 1818.406,
+        "cpp_ms": 22.51,
+        "cpp_fast_ms": 15.827,
+        "speedup_x": 80.78,
+        "speedup_fast_x": 114.89,
+        "python_events_per_sec": 1926311,
+        "cpp_events_per_sec": 155609204,
+        "cpp_fast_events_per_sec": 221312530,
+        "maker_fills": 5257,
+        "latency_pickoff_fills": 355,
+        "reconciliation_error_usd": 3.2741809263825417e-11,
+        "max_py_vs_cpp_diff": 0.0
+      },
+      "M1_PublicHMM_CJ": {
+        "python_ms": 1571.247,
+        "cpp_ms": 16.988,
+        "cpp_fast_ms": 16.654,
+        "speedup_x": 92.49,
+        "speedup_fast_x": 94.35,
+        "python_events_per_sec": 2229321,
+        "cpp_events_per_sec": 206196526,
+        "cpp_fast_events_per_sec": 210331909,
+        "maker_fills": 348,
+        "latency_pickoff_fills": 27,
+        "reconciliation_error_usd": 2.1827872842550278e-11,
+        "max_py_vs_cpp_diff": 0.0
+      },
+      "M2_ExecFeedbackHMM_CJ": {
+        "python_ms": 1874.377,
+        "cpp_ms": 21.8,
+        "cpp_fast_ms": 21.137,
+        "speedup_x": 85.98,
+        "speedup_fast_x": 88.68,
+        "python_events_per_sec": 1868789,
+        "cpp_events_per_sec": 160678053,
+        "cpp_fast_events_per_sec": 165719591,
+        "maker_fills": 362,
+        "latency_pickoff_fills": 27,
+        "reconciliation_error_usd": 1.864464138634503e-11,
+        "max_py_vs_cpp_diff": 0.0
+      }
+    },
+    "summary": {
+      "total_ladder_python_ms": 11294.651,
+      "total_ladder_cpp_ms": 232.545,
+      "total_ladder_cpp_fast_ms": 112.223,
+      "overall_ladder_speedup_x": 48.57,
+      "overall_ladder_fast_speedup_x": 100.64,
+      "max_py_vs_cpp_diff": 0.0,
+      "max_reconciliation_error_usd": 3.2741809263825417e-11
+    },
+    "precomputed_quotes_kernel": {
+      "python_ms": 1756.134,
+      "cpp_fast_ms": 22.915,
+      "speedup_fast_x": 76.64,
+      "cpp_fast_events_per_sec": 152858171,
+      "maker_fills": 26938,
+      "reconciliation_error_usd": 1.0913936421275139e-11,
+      "max_py_vs_cpp_diff": 0.0
+    }
+  },
+  "tardis_l2_day": {
+    "symbol": "BTCUSDT",
+    "date": "2024-01-01",
+    "source": "tardis_binance-futures_l2",
+    "has_l2": true,
+    "n_l2_levels": 5,
+    "n_quotes": 781141,
+    "n_trades": 956566,
+    "total_events": 1737707,
+    "n_steps": 86400,
+    "build_replay_index": {
+      "python_ms": 111.118,
+      "cpp_ms": 14.183,
+      "speedup_x": 7.83,
+      "cpp_events_per_sec": 122521492,
+      "max_array_diff": 0.0
+    },
+    "strategies": {
+      "B0_StaticTouch": {
+        "python_ms": 1936.983,
+        "cpp_ms": 60.961,
+        "cpp_fast_ms": 12.264,
+        "speedup_x": 31.77,
+        "speedup_fast_x": 157.95,
+        "python_events_per_sec": 897120,
+        "cpp_events_per_sec": 28505244,
+        "cpp_fast_events_per_sec": 141697001,
+        "maker_fills": 20884,
+        "latency_pickoff_fills": 789,
+        "reconciliation_error_usd": 1.9281287677586079e-10,
+        "max_py_vs_cpp_diff": 0.0
+      },
+      "B1_AvellanedaStoikov": {
+        "python_ms": 1388.344,
+        "cpp_ms": 21.234,
+        "cpp_fast_ms": 9.254,
+        "speedup_x": 65.38,
+        "speedup_fast_x": 150.03,
+        "python_events_per_sec": 1251640,
+        "cpp_events_per_sec": 81837672,
+        "cpp_fast_events_per_sec": 187786623,
+        "maker_fills": 9899,
+        "latency_pickoff_fills": 471,
+        "reconciliation_error_usd": 1.6370904631912708e-11,
+        "max_py_vs_cpp_diff": 0.0
+      },
+      "B2_StaticCarteaJaimungal": {
+        "python_ms": 1716.596,
+        "cpp_ms": 37.369,
+        "cpp_fast_ms": 15.489,
+        "speedup_x": 45.94,
+        "speedup_fast_x": 110.83,
+        "python_events_per_sec": 1012298,
+        "cpp_events_per_sec": 46500884,
+        "cpp_fast_events_per_sec": 112188537,
+        "maker_fills": 9400,
+        "latency_pickoff_fills": 484,
+        "reconciliation_error_usd": 1.3642420526593924e-11,
+        "max_py_vs_cpp_diff": 0.0
+      },
+      "B3_AdaptiveEWMA_CJ": {
+        "python_ms": 1816.514,
+        "cpp_ms": 12.085,
+        "cpp_fast_ms": 10.974,
+        "speedup_x": 150.31,
+        "speedup_fast_x": 165.53,
+        "python_events_per_sec": 956617,
+        "cpp_events_per_sec": 143790888,
+        "cpp_fast_events_per_sec": 158348245,
+        "maker_fills": 1141,
+        "latency_pickoff_fills": 69,
+        "reconciliation_error_usd": 6.821210263296962e-12,
+        "max_py_vs_cpp_diff": 0.0
+      },
+      "M1_PublicHMM_CJ": {
+        "python_ms": 1424.508,
+        "cpp_ms": 13.282,
+        "cpp_fast_ms": 14.409,
+        "speedup_x": 107.25,
+        "speedup_fast_x": 98.86,
+        "python_events_per_sec": 1219865,
+        "cpp_events_per_sec": 130834593,
+        "cpp_fast_events_per_sec": 120601159,
+        "maker_fills": 274,
+        "latency_pickoff_fills": 21,
+        "reconciliation_error_usd": 4.888534022029489e-12,
+        "max_py_vs_cpp_diff": 0.0
+      },
+      "M2_ExecFeedbackHMM_CJ": {
+        "python_ms": 1520.28,
+        "cpp_ms": 16.674,
+        "cpp_fast_ms": 17.159,
+        "speedup_x": 91.17,
+        "speedup_fast_x": 88.6,
+        "python_events_per_sec": 1143018,
+        "cpp_events_per_sec": 104213958,
+        "cpp_fast_events_per_sec": 101271374,
+        "maker_fills": 276,
+        "latency_pickoff_fills": 22,
+        "reconciliation_error_usd": 3.751665644813329e-12,
+        "max_py_vs_cpp_diff": 0.0
+      }
+    },
+    "summary": {
+      "total_ladder_python_ms": 9803.225,
+      "total_ladder_cpp_ms": 161.605,
+      "total_ladder_cpp_fast_ms": 79.548,
+      "overall_ladder_speedup_x": 60.66,
+      "overall_ladder_fast_speedup_x": 123.24,
+      "max_py_vs_cpp_diff": 0.0,
+      "max_reconciliation_error_usd": 1.9281287677586079e-10
+    }
+  }
+}
