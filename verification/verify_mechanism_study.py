@@ -189,7 +189,7 @@ def check_manifest(root: Path, study: Path, config: dict) -> tuple[dict, dict, d
                           "scope": "Git history unavailable in exported archive; exact source bytes verified"}
     inputs = manifest.get("input_sha256")
     require(isinstance(inputs, dict), "Missing input_sha256 map")
-    required = {str(CONFIG_PATH), "report/mechanism_study_protocol.md",
+    required = {str(CONFIG_PATH), "docs/model_spec.md",
                 "verification/mechanism_study.py", "verification/verify_control.py"}
     required.update(str(p.relative_to(root)) for p in (root / "src/trade_learning").glob("*.py"))
     require(required <= set(inputs), f"Missing source inputs: {sorted(required - set(inputs))}")

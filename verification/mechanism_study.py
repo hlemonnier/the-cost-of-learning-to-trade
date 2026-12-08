@@ -389,7 +389,7 @@ def main():
     source = sorted((ROOT / 'src/trade_learning').glob('*.py'))
     source_hash = hashlib.sha256(b''.join(p.name.encode()+p.read_bytes() for p in source)).hexdigest()
     inputs = source + [Path(__file__), ROOT / 'verification/verify_control.py', args.config,
-                      ROOT / 'report/mechanism_study_protocol.md']
+                      ROOT / 'docs/model_spec.md']
     input_sha = {str(p.resolve().relative_to(ROOT)): file_sha256(p) for p in inputs}
     write(args.out / 'manifest.json', {'status': 'running', 'protocol': protocol, 'input_sha256': input_sha})
     tables, refinements, settings = refine(protocol, args.out)

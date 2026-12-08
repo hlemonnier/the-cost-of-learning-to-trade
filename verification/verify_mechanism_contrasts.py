@@ -1,7 +1,7 @@
 """Post hoc paired noinfo-minus-myopic horizon-planning contrast.
 
-The frozen question, failure catalogue and interpretation limits are in
-report/mechanism_identification.md. This script imports no production code.
+The model specification and mathematical derivations are in
+docs/model_spec.md and docs/mathematical_appendix.md. This script imports no production code.
 """
 from __future__ import annotations
 

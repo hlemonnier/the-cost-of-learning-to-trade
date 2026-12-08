@@ -204,7 +204,7 @@ def feedback_check(solution):
 def practical_refinement(output):
     """A predeclared numerical experiment at the actual deployment horizon."""
     started = time.perf_counter()
-    result = {"protocol": "report/control_notes.md: practical-horizon protocol",
+    result = {"protocol": "docs/model_spec.md: practical-horizon protocol",
               "horizon": 300, "qmax": 5,
               "tolerances": {"initial": .01, "sup": .03,
                              "robust_gap": .005, "robust_disagreement": .005},
@@ -273,7 +273,7 @@ def practical_extra_refinement(output):
     started = time.perf_counter()
     result = json.loads(output.read_text())
     result.setdefault("first_sweep_all_final_axis_checks_passed", result["all_final_axis_checks_passed"])
-    result["extension_protocol"] = "report/control_notes.md: additional refinement declared before new results"
+    result["extension_protocol"] = "docs/model_spec.md: additional refinement declared before new results"
     for mode in ("active", "noinfo"):
         family = next(f for f in result["families"]
                       if f["theta"] == .65 and f["kappa"] == .002 and f["mode"] == mode)
@@ -333,7 +333,7 @@ def main():
         return practical_refinement(args.output or ROOT/"outputs/reproduction/practical_refinement.json")
     args.output = args.output or ROOT/"outputs/reproduction/reduced_control.json"
     started = time.perf_counter()
-    evidence = {"protocol": "report/control_notes.md",
+    evidence = {"protocol": "docs/model_spec.md",
                 'numerical_contract': numerical_contract(),
                 "quick": args.quick, "checks": {}, "runs": [], "refinements": {},
                 "tolerances": {"initial": INITIAL_TOL, "sup": SUP_TOL,
