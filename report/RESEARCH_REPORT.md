@@ -4,12 +4,13 @@
 
 **Executive Summary.** A market maker's quotes simultaneously generate inventory risk and execution feedback. This study investigates when paying for execution information is economically optimal—from exact information-theoretic lower bounds and dynamic programming in controlled hidden-regime markets, through a full Bayes-adaptive phase boundary, to a walk-forward limit-order-book (LOB) backtest on Binance USDT-M perpetual futures and Tardis 5-level L2 order-book snapshots.
 
-Four quantitative conclusions emerge:
+Five quantitative conclusions emerge:
 
 1. **Symmetric synthetic adverse-selection models overstate active exploration by ~6×.** In the benchmark switching model ($\rho_t = H_t \theta \in \{-\theta, +\theta\}$), anti-informed counterparties in the $H=-1$ regime generate an artificial windfall ($+7.5\times$ spread), amplifying the active-vs-`noinfo` gap to `+5.864` at $(\theta,\kappa)=(0.65,0.002)$. Replacing symmetric flow with realistic **benign-vs-toxic flow** ($\rho_t \in \{0, +\theta\}$) shrinks the gap **5.9×** (`+5.864 -> +0.988`, and `+3.407 -> 0.000` at $\kappa=0.02$). Even in the symmetric regime, a lightweight `belief_ucb` heuristic recovers **79.3%–92.6%** of active DP's gain without solving an active POMDP.
 2. **Exact switching-regime bounds, 7.5× faster solvers, and stress-resilient filtering.** A Mrs. Gerber + mutual-information fixed-point lower bound captures **13.0%–68.3%** of exact DP partial-information regret across all nine $(\theta,\kappa)$ cells. Replacing uniform belief grids with Chebyshev-Lobatto nodes and scalar `noinfo` quadrature cuts solver runtime **7.5×** (`30.43s -> 4.08s`) and memory **4.0×** (`1.22 GB -> 306 MB`) with higher accuracy (`+0.000905` vs `+0.001435` error). Tempering degenerate pilot posteriors improves `fixed_duration` stress objective by **`+2.95` to `+3.95`** (turning a loss against `independent` into a clear win).
 3. **Bayes-adaptive planning has a sharp two-condition phase boundary.** Using an exact compact `int8` solver (**90.9×–129.9× smaller** than dense float64 Q-tables) and Rao-Blackwellized evaluation (**6.8×–15.9× variance reduction**), we reconcile the original baseline (`(0.35, 0.002)` vs `(0.35, 0.10)`, $T=30$) at **`+0.00384`** exact DP (**77.0%** common-action hedging, **23.0%** active learning) and map a 20-regime phase boundary. Bayes-adaptive planning beats Q-MDP (`weighted_q`) materially only when both an *action-dependent observability conflict* and *sufficient learning-to-exploitation horizon* hold—reaching **`+0.05857`** (**40.1%** uncertainty cost recovered) under high-$\theta$ persistence and **`+0.03208`–`+0.03366`** (**31.6%** recovered) under realistic `benign_toxic` toxicity uncertainty.
-4. **On transparent real-world CLOBs, public order flow exposes >95% of toxic regimes.** Across 21 walk-forward OOS asset-days (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, Aug 16–22 2023 including the Aug 17–18 liquidation crash) under conservative back-of-queue and 50 ms latency (`max_recon_err = 1.58e-10 bps/day`), our 3-state Bayesian HMM Cartea-Jaimungal quoter (`M1_PublicHMM_CJ`) beats the adaptive EWMA-CJ desk baseline (`B3`) on **7/7 OOS days (100% win rate)**, cutting daily PnL SE **9.4×** (`96.07 -> 10.24 bps/day`) and max drawdown **59%** (`2,547.6 -> 1,034.8 bps`), and beats static Avellaneda-Stoikov (`B1`) by **`+886.09 bps/day`** ($p = 0.0227$). Frozen out-of-regime on Q1 2024 Tardis 5-level L2 snapshots, `M1` cuts daily bleed **8.3×** vs `B3` and **39×** vs `B1`. Adding private fill/markout updates (`M2 - M1`) yields `-0.75 [-3.98, +2.49] bps/day` ($p = 0.59$) overall—with `+0.010 bps/not` better per-fill edge across all three assets and `+3.28 bps/day` on thinner `SOLUSDT`—establishing that private execution feedback is most valuable in opaque/thin venues or under high latency, not thick transparent CLOBs.
+4. **On transparent real-world CLOBs, public order flow exposes >95% of toxic regimes.** Across 21 walk-forward OOS asset-days (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, Aug 16–22 2023 including the Aug 17–18 liquidation crash) under conservative back-of-queue and 50 ms latency (`max_recon_err = 1.58e-10 bps/day`), our 3-state Bayesian HMM Cartea-Jaimungal quoter (`M1_PublicHMM_CJ`) beats the adaptive EWMA-CJ desk baseline (`B3`) on **7/7 OOS days (100% win rate)**, cutting daily PnL SE **9.4×** (`96.07 -> 10.24 bps/day`) and max drawdown **59%** (`2,547.6 -> 1,034.8 bps`), and beats static Avellaneda-Stoikov (`B1`) by **`+886.09 bps/day`** ($p = 0.0227$). Frozen out-of-regime on Q1 2024 Tardis 5-level L2 snapshots, `M1` cuts daily bleed **8.3×** vs `B3` and **39×** vs `B1`. Adding private fill/markout updates (`M2 - M1`) yields `-0.75 [-3.98, +2.49] bps/day` ($p = 0.59$) overall—with `+0.010 bps/not` better per-fill edge across all three assets and `+3.27 bps/day` on thinner `SOLUSDT`.
+5. **Strictly causal cross-asset lead-lag + asymmetric toxic pull-back and a 100× C++20 replay engine map the exact breakeven frontier.** A zero-dependency ISO C++20 LOB replay engine achieves **0.0 bit-exact parity** vs. pure Python at **48.6×–100.6×** (L1) and **60.7×–123.2×** (L2) speedup (`206M+` events/sec), enabling a **40-day / 120-asset-day** contiguous walk-forward study (`Aug 8–Sep 16, 2023`, 120/120 SHA-256 verified, **32 strict OOS days / 96 OOS asset-days** across Crash, Trend/Squeeze, and Calm regimes) plus a **192-cell breakeven frontier** in `124.5s`. Causal `BTC -> ETH/SOL` lead-lag + multi-horizon OFI/Hawkes alpha (`M3`) and asymmetric one-sided toxic pull-back (`M4`) deliver 32-day OOS 5s IC of `+0.2009` (BTC), `+0.1939` (ETH, pure BTC lead-lag `+0.1368`), and `+0.1541` (SOL), beating `B3` on **32/32 OOS days (100% win rate)** under conservative back-of-queue (`M4 - B3 = +214.43 bps/day`, $t = +6.40$, $p = 3.9\times 10^{-7}$, Max DD `-63%`). Bracketing real exchange fill priority between worst-case back-of-queue (`M4` narrows to `-0.037 bps/not` at `0 ms, -1.0 bps`, isolating a **`~1.41 bps/not`** queue adverse-selection tax) and idealized front-of-queue (`M4` reaches **`+0.350 bps/not` / `+314.61 bps/day`** at `50 ms, 0 bps` across all three regimes) quantifies the exact structural bridge from signal alpha to live profitability.
 
 ---
 
@@ -193,9 +194,84 @@ Frozen `M1` cuts daily bleed **8.3×** vs `B3` (`-35.61` vs `-294.10 bps/day`) a
 
 ![Latency half-life and maker-fee tier sensitivity](../results/market/figures/fig3_latency_fee_sensitivity.png)
 
-### 4.5 Desk Conclusion: Private vs. Public Execution Feedback
+---
 
-Taken together, the theoretical, Bayes-adaptive, and real-market results resolve the central question cleanly:
+## 5. Native C++20 Replay Engine, 32-Day Multi-Regime Alpha & Breakeven Frontier
+
+### 5.1 Zero-Dependency C++20 LOB Replay & HMM Accelerator
+
+Scaling event-driven LOB backtests from 21 OOS asset-days to a 96-OOS-asset-day multi-regime walk-forward plus a 192-cell breakeven frontier requires native execution throughput. `src/trade_learning/market/_fast_replay.cpp` (wired via `native.py` and `setup.py` with `optional=True` and graceful pure-Python fallback) implements the complete index builder, 3-state online HMM filter, built-in `B0..M2` quoting loops, precomputed-quotes kernel, and dynamic reservation-schedule kernel in pure ISO C++20 (`<Python.h>` buffer protocol + C++20 STL, Shewchuk exact summation, GIL-released hot loops, `-std=c++20 -O3 -ffp-contract=off -Wall -Wextra -Wpedantic`, zero compiler warnings).
+
+Verified median wall-clock throughput on real cached market days (`results/market/cpp_benchmark.json`, `max_py_vs_cpp_diff = 0.0` bit-exact across all kernels):
+
+| Benchmark Workload | Total Events | Python (ms) | C++20 Full (ms) | C++20 Fast (ms) | Speedup (Full / Fast) | Peak Throughput | Max Diff |
+|:--|---:|---:|---:|---:|---:|---:|---:|
+| Binance L1 `BTCUSDT 2023-08-17` (`B0..M2` ladder) | 3,502,815 | 11,294.7 | 232.5 | 112.2 | **48.6× / 100.6×** | 244.5M ev/s (`B1`) | `0.0` |
+| Binance L1 `M1_PublicHMM_CJ` | 3,502,815 | 1,571.2 | 17.0 | 16.7 | **92.5× / 94.4×** | **210.3M ev/s** | `0.0` |
+| Binance L1 `M2_ExecFeedbackHMM_CJ` | 3,502,815 | 1,874.4 | 21.8 | 21.1 | **86.0× / 88.7×** | 165.7M ev/s | `0.0` |
+| Binance L1 `replay_precomputed_quotes_cpp` | 3,502,815 | 1,756.1 | — | 22.9 | **76.6×** | 152.9M ev/s | `0.0` |
+| Binance L1 `build_replay_index` | 3,502,815 | 167.6 | 16.5 | — | **10.2×** | 212.5M ev/s | `0.0` |
+| Tardis 5-L2 `BTCUSDT 2024-01-01` (`B0..M2` ladder) | 1,737,707 | 9,803.2 | 161.6 | 79.5 | **60.7× / 123.2×** | 187.8M ev/s (`B1`) | `0.0` |
+| Tardis 5-L2 `M1_PublicHMM_CJ` | 1,737,707 | 1,424.5 | 13.3 | 14.4 | **107.3× / 98.9×** | 130.8M ev/s | `0.0` |
+
+Maximum cash-vs-waterfall reconciliation error is `3.27e-11 USD` (Binance L1) and `1.93e-10 USD` (Tardis L2). The custom reservation-schedule kernel (`replay_reservation_schedule_cpp`) also matches pure-Python `M3` and `M4` to `< 1e-11`, allowing the entire 120-asset-day walk-forward and 192-cell frontier to run in **124.5 seconds**.
+
+### 5.2 Strictly Causal Cross-Asset Alpha & 32-Day Multi-Regime Walk-Forward Study
+
+To overcome single-crash sample concentration and evaluate whether microstructure alpha plus asymmetric toxic pull-back moves passive market making toward breakeven, `src/trade_learning/market/{alpha,strategies,frontier}.py` evaluates a contiguous **40-day / 120-asset-day** Binance USDT-M dataset (`2023-08-08..2023-09-16` × `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, 120/120 official `.CHECKSUM` SHA-256 verified):
+
+- **Strict chronological split:** Train `Aug 8–13` (6d, fitting all ridge alpha weights and HMM calibrations strictly on Train) $\to$ Validation `Aug 14–15` (2d, freezing `gamma = 0.03` on neutral `B3` and `dir_pull_alpha_z = 0.75`) $\to$ **Strict OOS `Aug 16–Sep 16` (32 calendar days = 96 OOS asset-days / 8.29M 1s steps)** spanning **Crash** (`4d`, including the Aug 17–18 `-10.5%` liquidation crash), **Trend/Squeeze** (`9d`, including the Aug 29 Grayscale `+8%` rally), and **Calm** (`19d`) regimes. Maximum daily reconciliation error is **`1.70e-10 bps/day`**.
+- **Strictly causal alpha suite (`alpha.py`):** Combines multi-horizon (`1s`, `3s`, `10s`) Cont–Kukanov–Stoikov OFI, signed trade imbalance, bivariate self-exciting Hawkes buy/sell arrival intensity (`lambda_buy`, `lambda_sell`), and cross-asset `BTCUSDT -> ETHUSDT/SOLUSDT` lead-lag strictly aligned by `btc_ts <= target_ts` (adversarially verified via real-tape 12:00 UTC scramble prefix-invariance tests).
+- **New strategies (`strategies.py`):** `M3_LeadLagHMM_CJ` adds the Train-calibrated causal lead-lag + multi-horizon OFI/Hawkes reservation-price alpha onto `M1_PublicHMM_CJ`; `M4_AsymSkewLeadLagHMM_CJ` adds **asymmetric one-sided toxic skew and directional pull-back** (pulling only the exposed side during directional sweeps while continuing to quote passively on the safe side, plus Hawkes burst defense and adaptive inventory skew).
+
+Standalone 32-day OOS 5-second forward return predictability (`results/market/multi_regime_alpha_ic.csv`) confirms genuine pre-execution alpha across all three assets:
+
+| Asset (32 OOS Days, 5s Horizon) | `legacy_l1_ofi` IC | `btc_lead_lag_only` IC ($t_{\mathrm{HAC}}$) | `own_ofi_hawkes` IC | **`combined_alpha` IC** | $t_{\mathrm{HAC}}$ ($p$-value) | D10−D1 Spread (bps) |
+|:--|---:|---:|---:|---:|---:|---:|
+| `BTCUSDT` | +0.1933 | — | +0.2009 | **+0.2009** | +20.25 (`2.0e-19`) | +0.819 |
+| `ETHUSDT` | +0.1758 | +0.1368 (`+24.57`) | +0.1844 | **+0.1939** | +24.24 (`1.0e-21`) | +0.845 |
+| `SOLUSDT` | +0.1433 | +0.0781 (`+17.84`) | +0.1483 | **+0.1541** | +16.60 (`5.7e-17`) | +1.282 |
+
+Equal-weight 3-asset portfolio performance across all 32 OOS calendar days (`50 ms` latency, `0 bps` maker fee, `results/market/multi_regime_summary.json`):
+
+| Strategy (32 OOS Days, 50 ms, 0 bps) | Cons. Mean (bps/d) | Cons. HAC SE | Cons. Max DD | Cons. Edge (bps/not) | Opt. Bound Mean (bps/d) | Opt. Edge (bps/not) | Opt. 5s Mk (bps) |
+|:--|---:|---:|---:|---:|---:|---:|---:|
+| `B3_AdaptiveEWMA_CJ` | -342.39 | 33.06 | 10,956.4 | -1.006 | -214.42 | -0.348 | -0.943 |
+| `M1_PublicHMM_CJ` | -194.78 | 7.49 | 6,232.8 | -1.065 | -128.02 | -0.364 | -0.840 |
+| `M2_ExecFeedbackHMM_CJ` | -196.75 | 7.46 | 6,296.1 | -1.061 | -123.62 | -0.354 | -0.825 |
+| `M3_LeadLagHMM_CJ` | -174.35 | 7.39 | 5,579.4 | -1.029 | **+192.06** | **+0.245** | -0.133 |
+| **`M4_AsymSkewLeadLagHMM_CJ`** | **-127.96** | **5.08** | **4,094.7** | -1.072 | **+314.61** | **+0.350** | **+0.015** |
+
+Every incremental component delivers highly significant paired 32-day OOS gains under conservative back-of-queue (`M1 - B3 = +147.61 bps/day`, $t = +4.73, p = 4.6\times 10^{-5}$; `M3 - M1 = +20.42 bps/day`, $t = +8.50, p = 1.4\times 10^{-9}$; `M4 - M3 = +46.39 bps/day`, $t = +13.73, p = 1.0\times 10^{-14}$; **`M4 - B3 = +214.43 bps/day`, $t = +6.40, p = 3.9\times 10^{-7}$, 32/32 = 100% daily win rate**, cutting Max DD **63%** and daily SE **6.5×**). Under the idealized queue-priority (`optimistic`) upper bound with zero maker rebate, `M3` and `M4` cross decisively positive in **every regime**: Crash `4d` (`M4`: `+233.70 bps/day`, `+0.336 bps/not`), Trend/Squeeze `9d` (`+291.25 bps/day`, `+0.343 bps/not`), and Calm `19d` (`+342.72 bps/day`, `+0.355 bps/not`; `M4 - M3 = +122.56 bps/day`, $t = +30.82$).
+
+![32-day multi-regime OOS cumulative PnL, regime breakdown, and standalone causal 5s IC](../results/market/figures/fig5_multi_regime_alpha.png)
+
+### 5.3 192-Cell Breakeven Frontier & Component Attribution Bridge
+
+Sweeping `latency_ms ∈ {0, 5, 10, 20, 50, 100}` × `maker_fee_bps ∈ {-1.0, -0.5, 0.0, +1.0}` × `{conservative, optimistic}` × `{B3, M1, M3, M4}` yields **192 strictly monotonic frontier cells** (`60/192` positive, `results/market/breakeven_frontier.json`, max reconciliation error `<= 2.84e-11 bps/day`):
+
+| Component Attribution Stage (`32 OOS Days`) | Net Edge (bps/not) | $\Delta$ Edge (bps/not) | Daily PnL (bps/day) | $\Delta$ Daily PnL | Crosses Breakeven? |
+|:--|---:|---:|---:|---:|:--:|
+| `B3_AdaptiveEWMA_CJ` (`50 ms`, Cons., `0.0 bps`) | -1.006 | — | -342.39 | — | No |
+| `+ HMM Defense (M1)` | -1.065 | -0.059 | -194.78 | +147.61 | No |
+| `+ Lead-Lag & Hawkes Alpha (M3)` | -1.029 | +0.036 | -174.35 | +20.42 | No |
+| `+ Asymmetric Toxic Skew & Pull (M4)` | -1.072 | -0.043 | -127.96 | +46.39 | No |
+| `+ Low Latency (5 ms)` | -1.047 | +0.025 | -122.28 | +5.68 | No |
+| `+ Queue Priority (Optimistic Upper Bound)` | **+0.364** | **+1.411** | **+328.95** | **+451.23** | **Yes** |
+| `+ VIP Maker Rebate (-0.5 bps)` | **+0.864** | **+0.500** | **+781.01** | **+452.07** | **Yes** |
+
+**Honest interpretation of fill-priority bounds.** Live exchange queue priority lies strictly between our two brackets:
+- *Worst-case back-of-queue (`conservative`):* Every fill requires the entire visible touch queue to clear behind the strategy, imposing an exact **`~1.41 bps/notional`** queue adverse-selection tax (`M4 @ 5ms`: `-1.047 -> +0.364 bps/not`). Even at `0 ms` latency and `-1.0 bps` maker rebate, `M4` reaches `-0.037 bps/not` (`-4.32 bps/day`, `43.8%` positive days, breakeven fee `-1.037 bps`) — proving that unprioritized back-of-queue quoting cannot clear breakeven on thick perpetuals without rebates exceeding `~1.04 bps`.
+- *Idealized front-of-queue (`optimistic`):* Represents an upper bound where quotes achieve immediate queue priority (and its headline daily consistency reflects zero queue tax, not live-executable net Sharpe). Under this upper bound, `M3` (`+0.245..+0.266 bps/not`) and `M4` (`+0.340..+0.365 bps/not`, `+328.95 bps/day` at `5 ms, 0 bps` and `+781.01 bps/day` at `-0.5 bps` VIP rebate) cross cleanly positive across all latencies `0..100 ms` with zero maker rebate, while unenhanced `B3` (`-0.348 bps/not`) and `M1` (`-0.364 bps/not`) remain negative—demonstrating that **both** causal alpha/asymmetric toxic defense **and** queue priority (or VIP maker rebates) are jointly required to cross breakeven.
+
+![192-cell breakeven frontier across latency, maker fee, queue priority, and component attribution bridge](../results/market/figures/fig6_breakeven_frontier.png)
+
+---
+
+## 6. Desk Conclusion: Private Feedback, Causal Alpha & Queue Priority
+
+Taken together, the theoretical, Bayes-adaptive, and 40-day real-market results resolve the central question cleanly:
 
 - **In transparent CLOBs with dense public L1/trade feeds (`BTCUSDT`, `ETHUSDT`),** public order-flow imbalance, signed trade autocorrelation, realized volatility, and sweep intensity already expose >95% of toxic-regime transitions (`M1` captures virtually the entire regime-detection benefit, avoiding the self-censoring trap of the synthetic model).
-- **Private execution feedback (`M2` / active probing)** adds `+0.010 bps/not` per-fill edge across all three assets and `+3.28 bps/day` on thinner `SOLUSDT` (`-219.24` vs `-222.52`), and becomes economically decisive precisely in the phase-boundary region identified by our theory and Bayes-adaptive solver: **opaque OTC/RFQ venues, dark pools, thin altcoin books, or high-latency environments** where public feeds cannot substitute for own-fill and own-markout evidence.
+- **Private execution feedback (`M2` / active probing)** adds `+0.010 bps/not` per-fill edge on the 7-day flash-crash window (`+3.27 bps/day` on thinner `SOLUSDT`) and `+4.41 bps/day` under 32-day queue-priority fills (`p = 0.086`), and becomes economically decisive precisely in the phase-boundary region identified by our theory and Bayes-adaptive solver: **opaque OTC/RFQ venues, dark pools, thin altcoin books, or high-latency environments** where public feeds cannot substitute for own-fill and own-markout evidence.
+- **Crossing breakeven on thick perpetual CLOBs** requires stacking three orthogonal levers quantified by our 192-cell frontier: (1) **HMM toxic defense + asymmetric one-sided pull-back** (`M4 - B3 = +214.43 bps/day` conservative, `100%` daily win rate), (2) **strictly causal cross-asset lead-lag & Hawkes alpha** (lifting zero-rebate queue-priority edge from `-0.364` to `+0.350 bps/not`), and (3) **queue priority / VIP maker rebates** to overcome the `~1.41 bps/not` back-of-queue adverse-selection tax.
