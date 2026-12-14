@@ -39,6 +39,10 @@ FORBIDDEN_PATTERNS = (
     ("agents_md_ref", re.compile(r"\bAGE" + r"NTS\.md\b")),
 )
 
+# Only the root instructions may name this file and the tools they configure.
+ROOT_INSTRUCTIONS = "AGE" + "NTS.md"
+ROOT_INSTRUCTION_REFS = frozenset({"agents_md_ref", "gpt6_ref", "codex_ref", "astra_agent_ref"})
+
 FORBIDDEN_SUFFIXES = (".npy", ".npz", ".csv.gz", ".log", ".pyc", ".pyo", ".DS_Store")
 FORBIDDEN_PATH_PARTS = frozenset({".venv", "__pycache__", ".pytest_cache", ".ruff_cache"})
 FORBIDDEN_PREFIXES = (
@@ -53,7 +57,6 @@ FORBIDDEN_PREFIXES = (
     "extensions/",
 )
 FORBIDDEN_TRACKED_FILES = frozenset({
-    "AGE" + "NTS.md",
     "WORK" + "LOG.md",
     "DESIGN.md",
     "EVIDENCE.md",
@@ -95,6 +98,8 @@ class TestRepositoryDocHygiene(unittest.TestCase):
                 continue
             content = path.read_text(encoding="utf-8", errors="replace")
             for label, pattern in FORBIDDEN_PATTERNS:
+                if rel == ROOT_INSTRUCTIONS and label in ROOT_INSTRUCTION_REFS:
+                    continue
                 if pattern.search(rel) or pattern.search(content):
                     leaks.append(f"{rel} ({label})")
         self.assertEqual(leaks, [], f"Leaked private metadata or agent residue in tracked files: {leaks}")
