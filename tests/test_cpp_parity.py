@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import time
 from pathlib import Path
 
@@ -617,16 +619,69 @@ def test_graceful_python_fallback_and_backend_errors(
         run_replay(idx_fb, StaticTouchStrategy(), cfg, backend="cpp")
 
 
-def test_real_cached_days_parity_if_available() -> None:
-    """If real cached Binance L1 / Tardis L2 days exist in /tmp, verify <1e-12 parity."""
-    cache = Path("/tmp/tclt_market_cache")
-    bin_tr = cache / "parsed" / "binance_um" / "BTCUSDT_2023-08-12_g100.npz"
-    bin_te = cache / "parsed" / "binance_um" / "BTCUSDT_2023-08-17_g100.npz"
-    if not (bin_tr.exists() and bin_te.exists()):
-        pytest.skip("Optional /tmp/tclt_market_cache real days not cached")
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
-    tape_tr = load_binance_um_day("BTCUSDT", "2023-08-12", cache_dir=cache)
-    tape_te = load_binance_um_day("BTCUSDT", "2023-08-17", cache_dir=cache)
+
+def _parity_cache(
+    stem: str,
+    project: Path = REPO_ROOT / "data" / "cache",
+    legacy: Path = Path("/tmp/tclt_market_cache"),
+) -> Path | None:
+    """Only explicit online runs may hand an incomplete entry to a downloader."""
+    if os.environ.get("TCLT_FETCH_PARITY") == "1":
+        return project
+    for cache in (project, legacy):
+        path = cache / "parsed" / stem
+        if path.with_suffix(".npz").is_file() and path.with_suffix(".json").is_file():
+            return cache
+    return None
+
+
+def _check_market_day(tape: DayTape, date: str, *, l2: bool = False) -> None:
+    """Match the study's raw archive hashes and the parsed event counts."""
+    assert (tape.symbol, tape.date, tape.has_l2) == ("BTCUSDT", date, l2)
+    summary = REPO_ROOT / "results" / "market" / "summary.json"
+    provenance = json.loads(summary.read_text(encoding="utf-8"))["provenance"]
+    source = "tardis_l2" if l2 else "binance_um"
+    expected = provenance[source][f"BTCUSDT_{date}"]
+    quotes, trades = ("book_snapshot_5", "trades") if l2 else ("bookTicker", "aggTrades")
+    for stream in (quotes, trades):
+        key = f"{stream}_sha256"
+        assert tape.provenance[key] == expected[key]
+    assert len(tape.quote_ts_ms) == expected[f"{quotes}_retained_rows"]
+    assert len(tape.trade_ts_ms) == expected[f"{trades}_coalesced_rows"]
+
+
+def test_parity_cache_requires_both_files_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project, legacy = tmp_path / "data", tmp_path / "legacy"
+    stem = "binance_um/BTCUSDT_2023-08-12_g100"
+    monkeypatch.delenv("TCLT_FETCH_PARITY", raising=False)
+    for cache in (project, legacy):
+        (cache / "parsed" / stem).parent.mkdir(parents=True)
+    (project / "parsed" / stem).with_suffix(".npz").touch()
+    (legacy / "parsed" / stem).with_suffix(".json").touch()
+    assert _parity_cache(stem, project, legacy) is None
+    (legacy / "parsed" / stem).with_suffix(".npz").touch()
+    assert _parity_cache(stem, project, legacy) == legacy
+    (project / "parsed" / stem).with_suffix(".json").touch()
+    assert _parity_cache(stem, project, legacy) == project
+    monkeypatch.setenv("TCLT_FETCH_PARITY", "1")
+    assert _parity_cache("uncached", project, legacy) == project
+
+
+def test_real_cached_days_parity_if_available() -> None:
+    """Run offline with cached days, or require both feeds with TCLT_FETCH_PARITY=1."""
+    train = _parity_cache("binance_um/BTCUSDT_2023-08-12_g100")
+    replay = _parity_cache("binance_um/BTCUSDT_2023-08-17_g100")
+    if train is None or replay is None:
+        pytest.skip("Missing BTCUSDT days in data/cache. Set TCLT_FETCH_PARITY=1 to fetch them.")
+
+    tape_tr = load_binance_um_day("BTCUSDT", "2023-08-12", cache_dir=train, keep_raw=True)
+    tape_te = load_binance_um_day("BTCUSDT", "2023-08-17", cache_dir=replay, keep_raw=True)
+    _check_market_day(tape_tr, "2023-08-12")
+    _check_market_day(tape_te, "2023-08-17")
     cal = calibrate_on_training_days([build_replay_index(tape_tr, 1_000)])
     idx_te = build_replay_index(tape_te, 1_000)
     cfg = ReplayConfig(latency_ms=50, fill_model="conservative", maker_fee_bps=0.0)
@@ -636,11 +691,10 @@ def test_real_cached_days_parity_if_available() -> None:
     r_cpp = run_replay(idx_te, build_strategy_ladder(cal)[5], cfg, backend="cpp")
     _assert_results_parity(r_py, r_cpp)
 
-    tardis_file = (
-        cache / "parsed" / "tardis_l2" / "binance-futures_BTCUSDT_2024-01-01_g100.npz"
-    )
-    if tardis_file.exists():
-        tape_l2 = load_tardis_l2_day("BTCUSDT", "2024-01-01", cache_dir=cache)
+    tardis = _parity_cache("tardis_l2/binance-futures_BTCUSDT_2024-01-01_g100")
+    if tardis is not None:
+        tape_l2 = load_tardis_l2_day("BTCUSDT", "2024-01-01", cache_dir=tardis, keep_raw=True)
+        _check_market_day(tape_l2, "2024-01-01", l2=True)
         idx_l2 = build_replay_index(tape_l2, 1_000)
         r_l2_py = run_replay(
             idx_l2, build_strategy_ladder(cal)[5], cfg, backend="python"

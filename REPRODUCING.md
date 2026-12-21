@@ -1,6 +1,6 @@
 # Reproducing the Study
 
-All commands run from the repository root. Core synthetic benchmarks, Bayes-adaptive sweeps, and the entire `pytest` suite run offline with no API keys or GPU. The real-market LOB backtests download free, unauthenticated public data from `data.binance.vision` (with official `.CHECKSUM` SHA-256 verification) and Tardis public 1st-of-month L2 archives.
+All commands run from the repository root. Core synthetic benchmarks, Bayes-adaptive sweeps, and the default `pytest` suite run offline with no API keys or GPU. The real-market LOB backtests download free, unauthenticated public data from `data.binance.vision` (with official `.CHECKSUM` SHA-256 verification) and Tardis public 1st-of-month L2 archives.
 
 ## Installation
 
@@ -40,6 +40,18 @@ python verification/verify_pipeline.py --out outputs/reproduction/pipeline
 ```
 
 `pytest` executes all seven test modules (`test_doc_hygiene.py`, `test_invariants.py`, `test_core_upgrades.py`, `test_bayes_adaptive.py`, `test_market_microstructure.py`, `test_cpp_parity.py`, `test_market_alpha.py`) with warnings promoted to errors. `verify_pipeline.py` launches two independent cold-cache subprocesses and checks exact equality across all 672 smoke episode records.
+
+### Real-market replay parity
+
+Run this once to download the three public BTCUSDT days and compare Python and C++20 on both feeds. The first run downloads about 330 MiB and uses about 395 MiB in the ignored `data/cache/` directory.
+
+```bash
+TCLT_FETCH_PARITY=1 python -m pytest -v -W error tests/test_cpp_parity.py::test_real_cached_days_parity_if_available
+```
+
+The test calibrates on Binance L1 for 2023-08-12 and replays Binance L1 for 2023-08-17 and Tardis five-level L2 for 2024-01-01. It checks the source hashes and event counts against [the published study](results/market/summary.json). The same check is available in GitHub Actions by selecting `market_parity` when running **End-to-end reproduction** manually. Enabling it requires both feeds and fails on download or verification errors.
+
+Subsequent offline runs reuse complete `.npz` and `.json` pairs from `data/cache/` or the legacy `/tmp/tclt_market_cache/`. Without both Binance days, the offline test skips. With only the Binance days, it checks L1 alone.
 
 ## 2. Bayes-Adaptive Phase Boundary (Offline)
 
