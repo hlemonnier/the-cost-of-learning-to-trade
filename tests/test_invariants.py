@@ -8,6 +8,8 @@ import itertools
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -443,6 +445,50 @@ class TestProtocolAndConfigurationFailClosed(unittest.TestCase):
             validate_inference_support(full, wrong_theta, CANDIDATE_KAPPA, POLICIES)
         with self.assertRaises(ValueError):
             validate_inference_support(full, CANDIDATE_THETA, CANDIDATE_KAPPA, ("abstain",))
+
+    def test_uniform_reference_freezes_resolution_without_changing_the_benchmark(self):
+        full = run.make_protocol("full")
+        reference = run.make_protocol("full", uniform_reference=True)
+        self.assertEqual(full, resolve_protocol(self.raw, "full"))
+        self.assertEqual((full["belief_points"], full["quadrature_points"]), (321, 81))
+        self.assertEqual(reference, dict(full, grid_preset="uniform-reference", belief_points=641,
+                                        quadrature_points=161, belief_overrides={"0.65,0.002": 1281}))
+        for label, value in [("grid_preset", "typo"), ("belief_points", 321),
+                             ("quadrature_points", 81), ("belief_overrides", {})]:
+            with self.subTest(field=label), self.assertRaises(ValueError):
+                validate_protocol(dict(reference, **{label: value}))
+        for field in ("belief_points", "quadrature_points"):
+            with self.assertRaises(ValueError):
+                run.make_protocol("full", uniform_reference=True, **{field: 15})
+
+    def test_reference_and_default_smoke_share_cache_without_reusing_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            args = [sys.executable, "-m", "trade_learning.run", "--profile", "smoke", "--cache", "cache"]
+            for extra in ([], ["--uniform-reference"]):
+                subprocess.run([*args, *extra], cwd=directory, check=True, stdout=subprocess.DEVNULL)
+
+            def manifest(path):
+                record = json.loads((directory / path / "manifest.json").read_text())
+                self.assertEqual(record["status"], "complete")
+                self.assertEqual(record["rows"], 672)
+                self.assertEqual(len(record["control_artifacts"]), 21)
+                return record
+
+            standard = manifest("outputs/smoke")
+            reference = manifest("outputs/reproduction/uniform_reference/smoke")
+            self.assertNotEqual(standard["protocol_sha256"], reference["protocol_sha256"])
+            self.assertEqual(reference["protocol"], dict(standard["protocol"], grid_preset="uniform-reference"))
+            keys = {item["key"] for item in standard["control_artifacts"]}
+            for item in reference["control_artifacts"]:
+                self.assertNotIn(item["key"], keys)
+                self.assertEqual(item["specification"]["belief_grid"], "uniform")
+                self.assertIsNone(item["specification"]["turnpike_tol"])
+            for item in standard["control_artifacts"]:
+                spec = item["specification"]
+                if spec["mode"] == "active":
+                    self.assertEqual(spec["belief_grid"], "chebyshev")
+                    self.assertEqual(spec["turnpike_tol"], 1e-5)
 
     def test_fail_closed_on_retired_seed_and_malformed_configs(self):
         mutations = {

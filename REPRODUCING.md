@@ -108,6 +108,19 @@ python -m trade_learning.run --profile full \
   --cache outputs/control_cache/reproduction_full
 ```
 
+### Uniform-grid reference
+
+The standard full profile uses 321 Chebyshev–Lobatto belief points and 81 requested quadrature points. To check the earlier numerical resolution with the current model, add `--uniform-reference`. It uses a uniform grid and disables early stopping in backward induction. It leaves the seed streams, policies, environments and episode budgets unchanged.
+
+```bash
+python -m trade_learning.run --profile smoke --uniform-reference
+python -m trade_learning.run --profile full --uniform-reference
+```
+
+Smoke uses 21 belief points and 15 quadrature points to check the workflow. The full reference requests 641 belief points and 161 quadrature points, with 1,281 belief points at `(0.65, 0.002)` for the active and no-information tables. This run can require substantially more memory and disk space. The current solver still reduces quadrature for modes without observation updates. Historical results can differ.
+
+Reference runs default to `outputs/reproduction/uniform_reference/<profile>/`. Use separate `--out` directories when overriding the destination. The preset fixes the resolution, so omit `--belief-points` and `--quadrature-points`. Verify `protocol.grid_preset` and each `control_artifacts` specification in `manifest.json`. The grid and stopping rule are part of the cache key.
+
 ## 5. Rebuilding the Research Paper PDF (Deterministic, Zero-TeX)
 
 `report/build_pdf.py` compiles [report/paper.typ](report/paper.typ) directly from the verified JSON/CSV metrics and figures in `results/` using Typst's self-contained Python wheel and embedded fonts (under 1 second, byte-for-byte deterministic, no TeX distribution required):

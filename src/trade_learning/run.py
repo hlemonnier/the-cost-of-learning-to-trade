@@ -101,9 +101,10 @@ def pilot_hash(arrays):
     return h.hexdigest()
 
 
-def make_protocol(profile, belief_points=None, quadrature_points=None, config_path=None):
+def make_protocol(profile, belief_points=None, quadrature_points=None, config_path=None, *, uniform_reference=False):
     raw, _, _ = _load_raw_configuration(config_path)
-    result = resolve_protocol(raw, profile, belief_points, quadrature_points)
+    result = resolve_protocol(raw, profile, belief_points, quadrature_points,
+                              uniform_reference=uniform_reference)
     validate_inference_support(result, CANDIDATE_THETA, CANDIDATE_KAPPA, POLICIES)
     return result
 
@@ -257,9 +258,13 @@ def execute(protocol, out, cache, config_path=None):
                     final_episode_reset='Fresh pilot posterior and H prior=0.5 in every episode.',
                     timing_note='Computation is not additional environment observations.')
     write_json(out / 'manifest.json', manifest)
+    # TableBank includes both options in the cache key and each artifact specification.
+    solver_options = {}
+    if protocol.get('grid_preset') == 'uniform-reference':
+        solver_options = dict(belief_grid='uniform', turnpike_tol=None)
     bank = TableBank(cache, protocol['horizon'], protocol['qmax'],
                      protocol['belief_points'], protocol['quadrature_points'],
-                     protocol.get('belief_overrides'))
+                     protocol.get('belief_overrides'), **solver_options)
     # Materialize all public-support tables before revealing final evaluation results.
     for mode in ['active', 'noinfo']:
         for th, ka in zip(CANDIDATE_THETA, CANDIDATE_KAPPA):
@@ -341,13 +346,21 @@ def execute(protocol, out, cache, config_path=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=['smoke', 'full'], default='smoke')
-    parser.add_argument('--out', default='outputs/smoke')
+    parser.add_argument('--out', help='Output directory. Reference runs default to a separate directory.')
+    parser.add_argument('--uniform-reference', action='store_true',
+                        help='Use the fixed uniform grid with full backward induction. Smoke keeps its small mesh.')
     parser.add_argument('--cache', default='outputs/control_cache')
     parser.add_argument('--config', type=Path, default=None)
     parser.add_argument('--belief-points', type=int)
     parser.add_argument('--quadrature-points', type=int)
     args = parser.parse_args()
-    protocol = make_protocol(args.profile, args.belief_points, args.quadrature_points, config_path=args.config)
+    if args.uniform_reference and (args.belief_points is not None or args.quadrature_points is not None):
+        parser.error('--uniform-reference cannot be combined with point overrides')
+    protocol = make_protocol(args.profile, args.belief_points, args.quadrature_points,
+                             config_path=args.config, uniform_reference=args.uniform_reference)
+    if args.out is None:
+        args.out = (f'outputs/reproduction/uniform_reference/{args.profile}'
+                    if args.uniform_reference else 'outputs/smoke')
     execute(protocol, args.out, args.cache, config_path=args.config)
 
 

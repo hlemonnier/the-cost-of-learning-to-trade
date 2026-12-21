@@ -1,12 +1,11 @@
 # The Cost of Learning to Trade
 
-Read [the model specification](docs/model_spec.md) and [the mathematical appendix](docs/mathematical_appendix.md) before changing `src/trade_learning/`. Preserve equations, numerical conventions, seeds and data provenance.
+Read [the model specification](docs/model_spec.md) and [the mathematical appendix](docs/mathematical_appendix.md) before changing `src/trade_learning/`. Follow [the reproduction guide](REPRODUCING.md) for the affected claims.
 
-Distinguish theoretical bounds, numerical approximations and sampling uncertainty. Report synthetic control results separately from out-of-sample market replay. Keep the walk-forward splits causal and verify C++20 replay against the Python reference.
-
-Use [the reproduction guide](REPRODUCING.md) to check the affected claims. Retain the JSON and CSV evidence in `results/` where appropriate. Keep market downloads, large caches and regenerated runs out of Git.
-
-Run the offline checks from the repository root with Python 3.12 or later.
+- Preserve equations, pilot and test budgets, seed streams and observation boundaries. Keep theoretical bounds, numerical approximation and sampling uncertainty distinct.
+- Keep the default Chebyshev grid for published runs. Use `--uniform-reference` for the separate grid check. Record the resolved protocol and control fingerprints. Smoke runs verify the workflow only.
+- Separate synthetic and Bayes-adaptive findings from walk-forward market replay. Keep splits causal and test C++20 parity with Python. Retain curated JSON and CSV evidence in `results/`. Exclude downloads, control caches and regenerated runs.
+- From the root with Python 3.12+ and the C++20 extension installed, run the offline checks before a pull request.
 
 ```sh
 ruff check src tests verification report setup.py
