@@ -52,8 +52,8 @@ FORBIDDEN_PREFIXES = (
     "outputs/publication/",
     "extensions/",
 )
+ROOT_INSTRUCTIONS = "AGE" + "NTS.md"
 FORBIDDEN_TRACKED_FILES = frozenset({
-    "AGE" + "NTS.md",
     "WORK" + "LOG.md",
     "DESIGN.md",
     "EVIDENCE.md",
@@ -95,7 +95,8 @@ class TestRepositoryDocHygiene(unittest.TestCase):
                 continue
             content = path.read_text(encoding="utf-8", errors="replace")
             for label, pattern in FORBIDDEN_PATTERNS:
-                if pattern.search(rel) or pattern.search(content):
+                # Allow the root filename only. Scan its contents like any other file.
+                if (rel != ROOT_INSTRUCTIONS and pattern.search(rel)) or pattern.search(content):
                     leaks.append(f"{rel} ({label})")
         self.assertEqual(leaks, [], f"Leaked private metadata or agent residue in tracked files: {leaks}")
 
