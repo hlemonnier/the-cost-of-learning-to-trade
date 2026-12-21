@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      market_parity:
+        description: Fetch and verify the three BTCUSDT days for Python and C++ parity
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,7 +32,9 @@ jobs:
           python -c "from trade_learning.market.native import HAS_CPP_EXT, BACKEND; assert HAS_CPP_EXT and BACKEND == 'cpp', (HAS_CPP_EXT, BACKEND)"
       - name: Lint Python sources with Ruff (strict E/F, zero ignores)
         run: ruff check src tests verification report setup.py
-      - name: Run full offline test suite (invariants, core, bayes-adaptive, market, C++20 parity, hygiene)
+      - name: Run full test suite with optional real-market parity
+        env:
+          TCLT_FETCH_PARITY: ${{ inputs.market_parity && '1' || '0' }}
         run: python -m pytest -v -W error tests/
       - name: Verify deterministic PDF build matches committed paper
         run: |
