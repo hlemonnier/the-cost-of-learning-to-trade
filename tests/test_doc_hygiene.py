@@ -126,7 +126,8 @@ class TestRepositoryDocHygiene(unittest.TestCase):
         self.assertIn("MIT License", license_path.read_text(encoding="utf-8"))
         self.assertTrue((REPO_ROOT / "CITATION.cff").is_file())
         pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertEqual(pyproject["project"]["license"], {"file": "LICENSE"})
+        self.assertEqual(pyproject["project"]["license"], "MIT")
+        self.assertEqual(pyproject["project"]["license-files"], ["LICENSE"])
         ruff_lint = pyproject["tool"]["ruff"]["lint"]
         self.assertEqual(ruff_lint["select"], ["E", "F"])
         self.assertFalse(ruff_lint.get("per-file-ignores"), "Ruff per-file E/F suppressions are forbidden")
