@@ -32,6 +32,13 @@ _DEFAULT_NUMERICAL = {
     "quadrature_points": 81,
     "belief_overrides": {},
 }
+# The reference changes only the planning grid. The smoke profile keeps its small budget.
+_UNIFORM_FULL = {
+    "belief_points": 641,
+    "quadrature_points": 161,
+    "belief_overrides": {"0.65,0.002": 1281},
+}
+_SMOKE_NUMERICAL = {"belief_points": 21, "quadrature_points": 15, "belief_overrides": {}}
 _NUMERICAL_FIELDS = {"belief_points", "quadrature_points", "belief_overrides"}
 _INTEGER_FIELDS = {"version", "horizon", "qmax", "pilots", "pilot_episodes", "test_episodes", "master_seed"}
 
@@ -93,7 +100,7 @@ def load_configuration(path):
     return validate_configuration(json.loads(path.read_text(), object_pairs_hook=pairs, parse_constant=nonfinite))
 
 
-def resolve_protocol(raw, profile, belief_points=None, quadrature_points=None):
+def resolve_protocol(raw, profile, belief_points=None, quadrature_points=None, *, uniform_reference=False):
     result = validate_configuration(raw)
     if profile not in ("full", "smoke"):
         raise ValueError("profile must be 'full' or 'smoke'")
@@ -102,8 +109,15 @@ def resolve_protocol(raw, profile, belief_points=None, quadrature_points=None):
     if profile == "smoke":
         result.update(horizon=12, qmax=2, pilots=2, pilot_episodes=12, test_episodes=16,
                       environments=[[.35, .02]], master_seed=260924136,
-                      belief_points=21, quadrature_points=15, belief_overrides={},
-                      deployment_population=SMOKE_POPULATION)
+                      deployment_population=SMOKE_POPULATION, **deepcopy(_SMOKE_NUMERICAL))
+    if type(uniform_reference) is not bool:
+        raise ValueError("uniform_reference must be a boolean")
+    if uniform_reference:
+        if belief_points is not None or quadrature_points is not None:
+            raise ValueError("uniform reference uses fixed resolution and cannot take point overrides")
+        result["grid_preset"] = "uniform-reference"
+        if profile == "full":
+            result.update(deepcopy(_UNIFORM_FULL))
     if belief_points is not None:
         result["belief_points"] = belief_points
         result["belief_overrides"] = {}
@@ -120,6 +134,9 @@ def validate_protocol(protocol):
     not pass: explicitly resolve the supported smoke profile instead.
     """
     expected_keys = set(_FIXED_FULL) | _NUMERICAL_FIELDS | {"profile", "environments"}
+    # Omit the optional field for ordinary runs to preserve their protocol fingerprints.
+    if isinstance(protocol, dict) and "grid_preset" in protocol:
+        expected_keys.add("grid_preset")
     if not isinstance(protocol, dict) or set(protocol) != expected_keys:
         supplied = set(protocol) if isinstance(protocol, dict) else set()
         missing = sorted(expected_keys - supplied)
@@ -129,6 +146,9 @@ def validate_protocol(protocol):
     if profile not in ("full", "smoke"):
         raise ValueError("resolved profile must be 'full' or 'smoke'")
     expected = deepcopy(_FIXED_FULL)
+    if "grid_preset" in protocol:
+        expected["grid_preset"] = "uniform-reference"
+        expected.update(_UNIFORM_FULL if profile == "full" else _SMOKE_NUMERICAL)
     environments = [list(pair) for pair in itertools.product(expected["theta_grid"], expected["kappa_grid"])]
     if profile == "smoke":
         expected.update(horizon=12, qmax=2, pilots=2, pilot_episodes=12, test_episodes=16,
