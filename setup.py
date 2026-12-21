@@ -10,6 +10,7 @@ compiler fall back cleanly to the pure-Python reference implementation unless
 from __future__ import annotations
 
 import os
+import sys
 import warnings
 
 from setuptools import Extension, setup
@@ -44,6 +45,13 @@ class _OptionalBuildExt(build_ext):
                 for arg in self.compiler.compiler_so
                 if arg != "-Wstrict-prototypes"
             ]
+        # Some macOS Python builds export a relative search path from the
+        # CPython source tree. It is valid there but absent in wheel builds.
+        if sys.platform == "darwin" and not os.path.isdir("Modules/_hacl"):
+            for name in ("linker_so", "linker_so_cxx"):
+                args = getattr(self.compiler, name, None)
+                if args and "-LModules/_hacl" in args:
+                    setattr(self.compiler, name, [arg for arg in args if arg != "-LModules/_hacl"])
         for ext in self.extensions:
             ext.extra_compile_args = list(flags)
         super().build_extensions()
