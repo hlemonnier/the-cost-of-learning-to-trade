@@ -20,6 +20,7 @@ from trade_learning.market.data import (
     ChecksumVerificationError,
     DayTape,
     download_binance_um_archive,
+    load_binance_um_day,
     load_tardis_l2_day,
     make_synthetic_tape,
     parse_binance_bytes_for_test,
@@ -95,6 +96,40 @@ def test_checksum_verification_rejects_corrupt_archive(
         download_binance_um_archive(
             "SOLUSDT", "2024-01-01", "aggTrades", tmp_path, verify_checksum=True
         )
+
+
+def test_verified_load_rejects_unverified_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cache written with verification off must not satisfy a verified request."""
+    tape = make_synthetic_tape(60, seed=5)
+    downloads: list[bool] = []
+
+    def _fake_archive(
+        symbol: str, date: str, stream: str, raw_dir: Path, *, verify_checksum: bool
+    ) -> tuple[Path, str, str]:
+        downloads.append(verify_checksum)
+        return tmp_path / f"{stream}.zip", "0" * 64, "https://example.invalid"
+
+    base = "trade_learning.market.data."
+    quotes = (tape.quote_ts_ms, tape.bid_px, tape.bid_qty, tape.ask_px, tape.ask_qty, 1)
+    trades = (tape.trade_ts_ms, tape.trade_px, tape.trade_qty, tape.trade_side, 1)
+    monkeypatch.setattr(base + "download_binance_um_archive", _fake_archive)
+    monkeypatch.setattr(base + "_parse_binance_book_ticker_zip", lambda *a, **kw: quotes)
+    monkeypatch.setattr(base + "_parse_binance_agg_trades_zip", lambda *a: trades)
+
+    def _load(verify: bool) -> DayTape:
+        return load_binance_um_day(
+            "BTCUSDT", "2024-01-02", cache_dir=tmp_path, verify_checksum=verify
+        )
+
+    assert _load(False).provenance["checksum_verified"] is False
+    assert _load(True).provenance["checksum_verified"] is True
+    assert downloads == [False, False, True, True]
+    # The verified cache now serves both kinds of request without a new download.
+    assert _load(True).provenance["checksum_verified"] is True
+    assert _load(False).provenance["checksum_verified"] is True
+    assert len(downloads) == 4
 
 
 def test_tardis_rejects_non_first_of_month(tmp_path: Path) -> None:

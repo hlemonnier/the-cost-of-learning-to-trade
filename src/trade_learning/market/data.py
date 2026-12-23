@@ -582,7 +582,10 @@ def load_binance_um_day(
     npz_path = parsed_dir / f"{spec.symbol}_{date}_g{quote_grid_ms}.npz"
     meta_path = parsed_dir / f"{spec.symbol}_{date}_g{quote_grid_ms}.json"
     if npz_path.exists() and meta_path.exists():
-        return _load_tape_npz(npz_path, meta_path)
+        cached = _load_tape_npz(npz_path, meta_path)
+        # A cache built without verification cannot satisfy a verified request.
+        if not verify_checksum or cached.provenance.get("checksum_verified"):
+            return cached
 
     raw_dir = cache_root / "raw"
     bt_zip, bt_sha, bt_url = download_binance_um_archive(
