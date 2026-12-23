@@ -190,6 +190,16 @@ class TestNumericalContractAndControl(unittest.TestCase):
         taker_sol = solve_control(0.35, 0.02, horizon=2, qmax=2, belief_points=9, quadrature_points=15, mode="taker")
         self.assertTrue(np.all(np.isneginf(taker_sol.q_values[1:, ..., 1:9])))
 
+    def test_quick_control_verifier_passes_on_the_default_grid(self):
+        """The documented standalone verifier must hold on nonuniform belief grids."""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "verification" / "verify_control.py"),
+                 "--quick", "--output", str(Path(tmp) / "reduced_control.json")],
+                cwd=REPO_ROOT, capture_output=True, text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 class TestInformationBoundaryAndEnvironment(unittest.TestCase):
     def test_public_observation_and_feedback_isolation(self):

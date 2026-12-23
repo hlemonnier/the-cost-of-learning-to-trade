@@ -394,8 +394,10 @@ def main():
     finite = np.isfinite(reference.q_values)&np.isfinite(mirrored)
     symerr=float(np.max(np.abs(reference.q_values[finite]-mirrored[finite])))
     check("sign_symmetry",symerr<2e-10,maximum_error=symerr)
-    convex = float(np.min(np.diff(reference.values,n=2,axis=-1)))
-    check("belief_convexity",convex>=-1e-8,minimum_second_difference=convex)
+    # Belief grids can be nonuniform, so convexity means nondecreasing slopes.
+    slopes = np.diff(reference.values,axis=-1)/np.diff(reference.beliefs)
+    convex = float(np.min(np.diff(slopes,axis=-1)))
+    check("belief_convexity",convex>=-1e-8,minimum_slope_increment=convex)
     check("transition_mass",reference.metadata["max_transition_mass_error"]<1e-12,
           maximum_error=reference.metadata["max_transition_mass_error"])
     check("float64_tables",reference.values.dtype==np.float64 and reference.q_values.dtype==np.float64)
