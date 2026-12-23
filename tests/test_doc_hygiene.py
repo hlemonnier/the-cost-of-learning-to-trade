@@ -71,6 +71,15 @@ def _git_tracked_files() -> list[str]:
     return raw.decode("utf-8").split("\0")[:-1]
 
 
+def _paper_payload() -> dict[str, dict]:
+    builder_path = REPO_ROOT / "report" / "build_pdf.py"
+    spec = importlib.util.spec_from_file_location("report_build_pdf", builder_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.build_payload()
+
+
 class TestRepositoryDocHygiene(unittest.TestCase):
     def test_all_tracked_markdown_relative_links_resolve(self):
         broken = []
@@ -162,12 +171,7 @@ class TestRepositoryDocHygiene(unittest.TestCase):
             f"Report PDF ({pdf_size:,d} bytes) exceeds {MAX_REPORT_PDF_BYTES:,d}-byte cap",
         )
 
-        builder_path = REPO_ROOT / "report" / "build_pdf.py"
-        spec = importlib.util.spec_from_file_location("report_build_pdf", builder_path)
-        assert spec is not None and spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        payload = module.build_payload()
+        payload = _paper_payload()
         self.assertEqual(
             set(payload.keys()),
             {"core", "bayes", "market", "cpp", "alpha", "frontier"},
@@ -193,6 +197,7 @@ class TestProseMatchesCuratedEvidence(unittest.TestCase):
     """Recompute prose claims from results/ instead of trusting transcription."""
 
     report = "report/RESEARCH_REPORT.md"
+    paper = "report/paper.typ"
 
     def test_phase_boundary_table_matches_csv(self):
         source = {row["name"]: row for row in _csv_rows("results/bayes_adaptive/phase_boundary.csv")}
@@ -222,6 +227,11 @@ class TestProseMatchesCuratedEvidence(unittest.TestCase):
             for line in _read(rel).splitlines():
                 if "13.0%–68.3%" in line:
                     self.assertIn(grid, line, f"{rel}: tightness range without its theta grid")
+        self.assertEqual(_paper_payload()["core"]["bounds_theta"], grid)
+        paper_claims = [line for line in _read(self.paper).splitlines() if "#core.tight_min" in line]
+        self.assertGreaterEqual(len(paper_claims), 2)
+        for line in paper_claims:
+            self.assertIn("#core.bounds_theta", line)
 
     def test_frontier_monotonicity_claim_matches_cells(self):
         cells = json.loads(_read("results/market/breakeven_frontier.json"))["cells"]
@@ -243,6 +253,7 @@ class TestProseMatchesCuratedEvidence(unittest.TestCase):
         )
         self.assertGreater(rising, 0, "Latency series are now monotonic. Restore the stronger claim")
         self.assertNotIn("strictly monotonic frontier cells", _read(self.report))
+        self.assertNotIn("strictly monotonic cells", _read(self.paper))
 
     def test_daily_dispersion_and_private_feedback_claims(self):
         daily: dict[str, dict[str, list[float]]] = {}
@@ -256,6 +267,12 @@ class TestProseMatchesCuratedEvidence(unittest.TestCase):
         b3, m1 = std["B3_AdaptiveEWMA_CJ"], std["M1_PublicHMM_CJ"]
         report = _read(self.report)
         self.assertIn(f"standard deviation **{b3 / m1:.1f}×** (`{b3:.2f} -> {m1:.2f} bps/day`)", report)
+        payload, paper = _paper_payload(), _read(self.paper)
+        self.assertEqual(
+            [payload["market"][key] for key in ("std_ratio", "b3_std", "m1_std")],
+            [f"{b3 / m1:.1f}×", f"{b3:.2f}", f"{m1:.2f}"],
+        )
+        self.assertIn("standard deviation *#mkt.std_ratio* (#mkt.b3_std $->$ #mkt.m1_std bps/day)", paper)
 
         contrast = next(
             row for row in _csv_rows("results/market/multi_regime_contrasts.csv")
@@ -265,6 +282,10 @@ class TestProseMatchesCuratedEvidence(unittest.TestCase):
         self.assertLess(float(contrast["p_value_two_sided"]), 0.05)
         claim = f"`{float(contrast['mean_diff_bps_day']):+.2f} bps/day`"
         self.assertIn(claim, report, "The significant negative M2 - M1 result must be reported")
+        self.assertEqual(
+            payload["alpha"]["m2_m1_cons_diff"], f"{float(contrast['mean_diff_bps_day']):+.2f}",
+        )
+        self.assertGreaterEqual(paper.count("#alpha.m2_m1_cons_diff"), 2)
 
 
 if __name__ == "__main__":
