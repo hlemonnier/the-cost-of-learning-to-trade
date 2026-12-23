@@ -299,7 +299,7 @@ R_T \ge R_T^{\mathrm{tradeoff}} := \min_{\bar{I} \in [0, C_{\max}]} \max\!\Big(\
 \tag{27}
 $$
 
-and the combined non-asymptotic switching lower bound is $R_T \ge \max(R_T^{\mathrm{track}}, R_T^{\mathrm{tradeoff}})$. Across all nine $(\theta, \kappa)$ benchmark cells at $T = 300$, this closed-form bound captures **13.0%–68.3%** of exact DP partial-information regret (`results/core_benchmarks.json`).
+and the combined non-asymptotic switching lower bound is $R_T \ge \max(R_T^{\mathrm{track}}, R_T^{\mathrm{tradeoff}})$. At $\theta \in \{0.35, 0.50, 0.65\}$, $\kappa \in \{0.002, 0.02, 0.10\}$ and $T = 300$, this closed-form bound equals **13.0%–68.3%** of the full model's exact DP partial-information regret (`results/core_benchmarks.json`). This ratio is descriptive. The bound is proven for the reset model above, not for the full model with signal and inventory dynamics, whose regret it can exceed: at $(\theta, \kappa) = (0.15, 0.20)$ the bound is $1.85$ and the full-model regret is $1.80$. The published cells omit the benchmark value $\theta = 0.15$.
 
 ---
 

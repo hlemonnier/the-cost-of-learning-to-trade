@@ -1,9 +1,12 @@
 """Repository hygiene: Markdown links, leak/AI-residue guard, bloat limits, and packaging checks."""
 from __future__ import annotations
 
+import csv
 import importlib.util
+import json
 from pathlib import Path
 import re
+import statistics
 import subprocess
 import tomllib
 import unittest
@@ -174,6 +177,94 @@ class TestRepositoryDocHygiene(unittest.TestCase):
         self.assertGreaterEqual(payload["bayes"]["n_regimes_total"], 20)
         self.assertEqual(payload["frontier"]["n_cells"], 192)
         self.assertEqual(payload["alpha"]["n_oos_days"], 32)
+
+
+
+def _read(rel: str) -> str:
+    return (REPO_ROOT / rel).read_text(encoding="utf-8")
+
+
+def _csv_rows(rel: str) -> list[dict[str, str]]:
+    with (REPO_ROOT / rel).open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+class TestProseMatchesCuratedEvidence(unittest.TestCase):
+    """Recompute prose claims from results/ instead of trusting transcription."""
+
+    report = "report/RESEARCH_REPORT.md"
+
+    def test_phase_boundary_table_matches_csv(self):
+        source = {row["name"]: row for row in _csv_rows("results/bayes_adaptive/phase_boundary.csv")}
+        columns = ("U0", "V_BA", "V_WQ_eval", "BA_minus_WQ", "BA_minus_FM", "FM_minus_WQ")
+        checked = 0
+        for line in _read(self.report).splitlines():
+            cells = [cell.strip().strip("*`") for cell in line.strip().strip("|").split("|")]
+            if len(cells) != 11 or cells[0] not in source:
+                continue
+            row = source[cells[0]]
+            for text, column in zip(cells[4:10], columns):
+                self.assertAlmostEqual(
+                    float(text), float(row[column]), delta=5.001e-6, msg=f"{cells[0]} {column}",
+                )
+            recovered = float(cells[10].rstrip("%"))
+            self.assertAlmostEqual(recovered, float(row["pct_uncertainty_recovered"]), delta=0.05001)
+            checked += 1
+        self.assertGreaterEqual(checked, 13)
+
+    def test_tightness_range_names_the_published_theta_grid(self):
+        rows = json.loads(_read("results/core_benchmarks.json"))["theory_switching_bounds"]
+        published = sorted({row["theta"] for row in rows})
+        benchmark = json.loads(_read("configs/protocol.json"))["theta_grid"]
+        self.assertNotEqual(published, benchmark, "Published cells now cover the benchmark grid")
+        grid = ", ".join(f"{theta:.2f}" for theta in published)
+        for rel in ("README.md", "docs/mathematical_appendix.md", self.report):
+            for line in _read(rel).splitlines():
+                if "13.0%–68.3%" in line:
+                    self.assertIn(grid, line, f"{rel}: tightness range without its theta grid")
+
+    def test_frontier_monotonicity_claim_matches_cells(self):
+        cells = json.loads(_read("results/market/breakeven_frontier.json"))["cells"]
+        edge = {
+            (c["strategy"], c["fill_model"], c["latency_ms"], c["maker_fee_bps"]): c["net_pnl_bps_notional"]
+            for c in cells
+        }
+        latencies = sorted({key[2] for key in edge})
+        fees = sorted({key[3] for key in edge})
+        books = sorted({key[:2] for key in edge})
+        for book in books:
+            for latency in latencies:
+                series = [edge[(*book, latency, fee)] for fee in fees]
+                self.assertTrue(all(b < a for a, b in zip(series, series[1:])))
+        rising = sum(
+            any(b >= a for a, b in zip(series, series[1:]))
+            for book in books
+            for series in [[edge[(*book, latency, 0.0)] for latency in latencies]]
+        )
+        self.assertGreater(rising, 0, "Latency series are now monotonic. Restore the stronger claim")
+        self.assertNotIn("strictly monotonic frontier cells", _read(self.report))
+
+    def test_daily_dispersion_and_private_feedback_claims(self):
+        daily: dict[str, dict[str, list[float]]] = {}
+        for row in _csv_rows("results/market/oos_daily_conservative.csv"):
+            by_date = daily.setdefault(row["strategy"], {})
+            by_date.setdefault(row["date"], []).append(float(row["net_pnl_bps_day"]))
+        std = {
+            name: statistics.stdev(statistics.fmean(values) for values in by_date.values())
+            for name, by_date in daily.items()
+        }
+        b3, m1 = std["B3_AdaptiveEWMA_CJ"], std["M1_PublicHMM_CJ"]
+        report = _read(self.report)
+        self.assertIn(f"standard deviation **{b3 / m1:.1f}×** (`{b3:.2f} -> {m1:.2f} bps/day`)", report)
+
+        contrast = next(
+            row for row in _csv_rows("results/market/multi_regime_contrasts.csv")
+            if row["scope"] == "portfolio_all_conservative"
+            and (row["strategy_a"][:2], row["strategy_b"][:2]) == ("M2", "M1")
+        )
+        self.assertLess(float(contrast["p_value_two_sided"]), 0.05)
+        claim = f"`{float(contrast['mean_diff_bps_day']):+.2f} bps/day`"
+        self.assertIn(claim, report, "The significant negative M2 - M1 result must be reported")
 
 
 if __name__ == "__main__":
