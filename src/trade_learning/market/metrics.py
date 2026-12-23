@@ -231,13 +231,21 @@ def summarize_strategy_results(
     # Breakeven maker fee (bps): maker fee at which total net USD PnL equals 0
     maker_not = 0.0
     maker_fees_paid = 0.0
+    maker_split_known = True
     for r in res_list:
+        if not r.fills and r.maker_fills > 0:
+            # Without per-fill records, totals are maker-only if no taker traded.
+            maker_split_known = maker_split_known and r.taker_fills == 0
+            maker_not += r.traded_notional_usd
+            maker_fees_paid += r.fees_usd
         for f in r.fills:
             if f.is_maker:
                 maker_not += f.qty * f.price
                 maker_fees_paid += f.fee_usd
     pnl_ex_maker_fees = tot_net_usd + maker_fees_paid
     breakeven_mk_bps = 1e4 * pnl_ex_maker_fees / maker_not if maker_not > 0.0 else 0.0
+    if not maker_split_known:
+        breakeven_mk_bps = float("nan")
 
     # Fill-weighted markout curve across all days
     horizons = res_list[0].config.markout_horizons_ms

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +43,7 @@ from trade_learning.market.replay import (
 )
 from trade_learning.market.strategies import (
     BayesianHMMCarteaJaimungalStrategy,
+    StaticTouchStrategy,
     StrategyParams,
     build_strategy_ladder,
 )
@@ -530,6 +532,21 @@ def test_asymmetry_stats_record_unclamped_regime_markouts() -> None:
     assert len(populated) >= 2
     assert all(stats[f"{r}_regime_mk5s_bps"] > 0.0 for r in populated)
     np.testing.assert_array_equal(cal.hmm.regime_adverse_selection_bps, np.zeros(3))
+
+
+def test_breakeven_fee_does_not_depend_on_recorded_fills() -> None:
+    """Dropping per-fill records must not turn the breakeven fee into zero."""
+    idx = build_replay_index(make_synthetic_tape(600, seed=3), 1_000)
+    cfg = ReplayConfig(maker_fee_bps=0.5)
+    full = run_replay(idx, StaticTouchStrategy(), cfg)
+    light = run_replay(idx, StaticTouchStrategy(), cfg, record_fills=False)
+    expected = summarize_strategy_results([full], scope="x").breakeven_maker_fee_bps
+    assert expected != 0.0
+    actual = summarize_strategy_results([light], scope="x").breakeven_maker_fee_bps
+    assert actual == pytest.approx(expected, abs=1e-9)
+    # With taker fills the maker share is unknown, so no number can be reported.
+    mixed = replace(light, taker_fills=1)
+    assert np.isnan(summarize_strategy_results([mixed], scope="x").breakeven_maker_fee_bps)
 
 
 def test_newey_west_hac_clustering_and_fee_tier_equivalence() -> None:
