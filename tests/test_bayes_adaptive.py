@@ -1,6 +1,8 @@
 """Mathematical, structural, compactness, and statistical tests for bayes_adaptive."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from scipy.special import ndtr, ndtri, roots_hermitenorm
@@ -20,6 +22,7 @@ from trade_learning.bayes_adaptive import (
     solve_known_model,
     update_joint,
 )
+from trade_learning.bayes_adaptive import phase_boundary
 from trade_learning.bayes_adaptive.phase_boundary import (
     default_phase_boundary_cases,
     evaluate_policies_rb,
@@ -632,6 +635,22 @@ def test_rao_blackwell_mixture_follows_prior_weight() -> None:
             rb = mc["policy_means"][policy]["rb"]
             exact = float(res.values(table, spec.horizon, 0, 0, joint))
             assert abs(rb["mean"] - exact) <= 4.0 * rb["se"] + 0.015
+
+
+def test_phase_boundary_default_output_is_not_curated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _stop(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("stop before solving")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(phase_boundary, "run_phase_boundary", _stop)
+    for argv in (["prog", "--smoke"], ["prog"]):
+        monkeypatch.setattr("sys.argv", argv)
+        with pytest.raises(RuntimeError, match="stop before solving"):
+            phase_boundary.main()
+    assert not (tmp_path / "results").exists()
+    assert (tmp_path / "outputs" / "reproduction").is_dir()
 
 
 def test_phase_boundary_smoke_runner() -> None:

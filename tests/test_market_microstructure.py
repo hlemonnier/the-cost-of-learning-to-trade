@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 import pytest
 
+from trade_learning.market import backtest, frontier
 from trade_learning.market.backtest import (
     _fee_tier_pnl_from_rows,
     _result_to_compact_dict,
@@ -132,6 +134,31 @@ def test_verified_load_rejects_unverified_cache(
     assert _load(True).provenance["checksum_verified"] is True
     assert _load(False).provenance["checksum_verified"] is True
     assert len(downloads) == 4
+
+
+@pytest.mark.parametrize(
+    ("module", "argv"),
+    [
+        (backtest, []),
+        (backtest, ["--mode", "full"]),
+        (frontier, ["--mode", "smoke"]),
+        (frontier, []),
+    ],
+)
+def test_default_runs_never_write_to_curated_results(
+    module: ModuleType, argv: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Runs without --out-dir must leave the tracked results/ evidence alone."""
+
+    def _stop(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("stop before download")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(module, "load_binance_um_day", _stop)
+    with pytest.raises(RuntimeError, match="stop before download"):
+        module.main(argv)
+    assert not (tmp_path / "results").exists()
+    assert len(list((tmp_path / "outputs" / "reproduction").iterdir())) == 1
 
 
 def test_tardis_rejects_non_first_of_month(tmp_path: Path) -> None:

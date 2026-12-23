@@ -645,7 +645,7 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path("results/bayes_adaptive"),
+        default=Path("outputs/reproduction/bayes_adaptive"),
         help="Destination directory for phase_boundary.csv and baseline_reconciliation.json",
     )
     parser.add_argument(

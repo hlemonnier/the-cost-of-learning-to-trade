@@ -65,6 +65,8 @@ Reproduces both `baseline_reconciliation.json` (`17x33x33 GH25`, 30,000 paired R
 
 ## 3. Real-Market LOB Microstructure Backtest (Public Binance Vision + Tardis L2)
 
+Without an output option, market and Bayes-adaptive runs write under `outputs/reproduction/`. To replace the curated evidence deliberately, pass `--out-dir results/market` or `--out results/bayes_adaptive`.
+
 Fast 2-day `SOLUSDT` smoke check (<30s, downloads ~15 MB to gitignored `data/cache`):
 
 ```bash
