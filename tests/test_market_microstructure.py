@@ -492,6 +492,46 @@ def test_calibration_hmm_and_extreme_shock_stability() -> None:
     assert b[2] > b[0]
 
 
+def test_asymmetry_stats_record_unclamped_regime_markouts() -> None:
+    """Favourable selection must stay visible in the regime diagnostics.
+
+    The quoting parameter is floored at zero. The diagnostic that tests whether
+    adverse selection is nonnegative must report the markout before that floor.
+    """
+    n = 9_000
+    rng = np.random.default_rng(11)
+    ts = 1_704_067_200_000 + np.arange(n, dtype=np.int64) * 200
+    side = rng.choice(np.array([-1, 1], dtype=np.int8), n // 5)
+    # Each trade prints at a displaced quote and the midpoint then reverts.
+    mid = 40_000.0 + np.cumsum(rng.normal(0.0, 0.05, n))
+    mid[::5] += 3.0 * side
+    bid = np.round(mid - 0.1, 1)
+    ask = np.round(mid + 0.1, 1)
+    tape = DayTape(
+        symbol="BTCUSDT",
+        date="2024-01-01",
+        source="mean_reverting_fixture",
+        tick_size=0.1,
+        quote_ts_ms=ts,
+        bid_px=bid,
+        bid_qty=np.full(n, 2.0),
+        ask_px=ask,
+        ask_qty=np.full(n, 2.0),
+        trade_ts_ms=ts[::5] + 50,
+        trade_px=np.where(side > 0, ask[::5], bid[::5]),
+        trade_qty=np.ones(n // 5),
+        trade_side=side,
+    )
+    cal = calibrate_on_training_days([build_replay_index(tape, 1_000)])
+    stats = cal.asymmetry_stats
+    assert stats["median_60s_adverse_selection_bps"] < 0.0
+    # Regimes with almost no touch fills fall back to the pooled value.
+    populated = [r for r in ("benign", "active", "toxic") if stats[f"{r}_regime_occupancy"] > 0.1]
+    assert len(populated) >= 2
+    assert all(stats[f"{r}_regime_mk5s_bps"] > 0.0 for r in populated)
+    np.testing.assert_array_equal(cal.hmm.regime_adverse_selection_bps, np.zeros(3))
+
+
 def test_newey_west_hac_clustering_and_fee_tier_equivalence() -> None:
     """Verify HAC autocorrelation inflation, date clustering, and exact fee sweep."""
     rng = np.random.default_rng(77)

@@ -524,6 +524,7 @@ def calibrate_on_training_days(
 
     reg_sigma = np.empty(3, dtype=np.float64)
     reg_as = np.empty(3, dtype=np.float64)
+    raw_reg_mk5 = np.empty(3, dtype=np.float64)
     reg_touch_p = np.empty(3, dtype=np.float64)
     reg_A = np.empty(3, dtype=np.float64)
     reg_kappa = np.empty(3, dtype=np.float64)
@@ -553,6 +554,8 @@ def calibrate_on_training_days(
             mean_mk5 = float(np.sum(w_mk5 * tmk5_sub[valid_mk5]) / np.sum(w_mk5))
         else:
             mean_mk5 = -static_as
+        # Diagnostics keep the raw markout. Only the quoting parameter is floored.
+        raw_reg_mk5[s] = mean_mk5
         reg_as[s] = float(max(0.0, -mean_mk5))
 
         w_mk1 = w_s[valid_mk1]
@@ -565,9 +568,6 @@ def calibrate_on_training_days(
             reg_mk1_mean[s] = -0.5 * reg_as[s]
             reg_mk1_std[s] = max(1.0, reg_sigma[s])
 
-    # Enforce monotonic ordering of adverse selection across Benign <= Active <= Toxic
-    # ONLY if raw sample variance caused tiny inversion; record raw values in asymmetry
-    raw_reg_mk5 = -reg_as.copy()
     # Empirical asymmetry check across 60-second rolling blocks on training data
     all_mk5 = np.concatenate(touch_mk5_list)
     block = 60
