@@ -752,7 +752,7 @@ def run_study(
     *,
     mode: str = "smoke",
     cache_dir: str | Path = "data/cache",
-    out_dir: str | Path = "results/market",
+    out_dir: str | Path | None = None,
     max_download_workers: int = 4,
     max_replay_workers: int = 6,
     quote_grid_ms: int = 100,
@@ -761,9 +761,13 @@ def run_study(
     base_latency_ms: int = 50,
     run_figures: bool = True,
 ) -> dict[str, object]:
-    """Execute the full or smoke walk-forward microstructure study."""
+    """Execute the full or smoke walk-forward microstructure study.
+
+    Results default to ``outputs/reproduction/``. Replacing the curated evidence
+    in ``results/market`` requires naming that directory explicitly.
+    """
     t_start = time.perf_counter()
-    out_path = Path(out_dir)
+    out_path = Path(out_dir or f"outputs/reproduction/market_{mode}")
     out_path.mkdir(parents=True, exist_ok=True)
     cache_str = str(cache_dir)
 
@@ -1236,7 +1240,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--mode", choices=("smoke", "full"), default="smoke")
     parser.add_argument("--cache-dir", default="data/cache")
-    parser.add_argument("--out-dir", default="results/market")
+    parser.add_argument("--out-dir", help="Default: outputs/reproduction/market_<mode>")
     parser.add_argument("--download-workers", type=int, default=4)
     parser.add_argument("--replay-workers", type=int, default=6)
     parser.add_argument("--latency-ms", type=int, default=50)

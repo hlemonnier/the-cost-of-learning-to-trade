@@ -1,6 +1,8 @@
 """Mathematical, structural, compactness, and statistical tests for bayes_adaptive."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from scipy.special import ndtr, ndtri, roots_hermitenorm
@@ -20,6 +22,7 @@ from trade_learning.bayes_adaptive import (
     solve_known_model,
     update_joint,
 )
+from trade_learning.bayes_adaptive import phase_boundary
 from trade_learning.bayes_adaptive.phase_boundary import (
     default_phase_boundary_cases,
     evaluate_policies_rb,
@@ -607,6 +610,47 @@ def test_rao_blackwell_unbiasedness_and_variance_reduction(regime_mode: str) -> 
         wq_rb = mc["policy_means"]["weighted_q"]["rb"]
         assert abs(ba_rb["mean"] - cold["V_BA"]) <= 4.0 * ba_rb["se"] + 0.015
         assert abs(wq_rb["mean"] - cold["V_WQ_eval"]) <= 4.0 * wq_rb["se"] + 0.015
+
+
+def test_rao_blackwell_mixture_follows_prior_weight() -> None:
+    """The simulated model mixture must match the prior that the policies assume."""
+    spec = JointSolverSpec(
+        thetas=(0.75, 0.75),
+        kappas=(0.002, 0.25),
+        horizon=12,
+        qmax=2,
+        weight_points=11,
+        belief_points=13,
+        quadrature_points=11,
+        known_belief_points=81,
+        known_quadrature_points=31,
+    )
+    res = solve_bayes_adaptive(spec, eval_policies=True)
+    for w0 in (0.5, 0.9):
+        mc = evaluate_policies_rb(
+            res, replicates_per_model=6, episodes_per_replicate=500, prior_weight0=w0
+        )
+        joint = np.array([w0, w0, 1.0 - w0, 1.0 - w0]) / 2.0
+        for policy, table in (("bayes", "bayes"), ("weighted_q", "weighted_q_eval")):
+            rb = mc["policy_means"][policy]["rb"]
+            exact = float(res.values(table, spec.horizon, 0, 0, joint))
+            assert abs(rb["mean"] - exact) <= 4.0 * rb["se"] + 0.015
+
+
+def test_phase_boundary_default_output_is_not_curated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _stop(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("stop before solving")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(phase_boundary, "run_phase_boundary", _stop)
+    for argv in (["prog", "--smoke"], ["prog"]):
+        monkeypatch.setattr("sys.argv", argv)
+        with pytest.raises(RuntimeError, match="stop before solving"):
+            phase_boundary.main()
+    assert not (tmp_path / "results").exists()
+    assert (tmp_path / "outputs" / "reproduction").is_dir()
 
 
 def test_phase_boundary_smoke_runner() -> None:

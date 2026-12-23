@@ -1,6 +1,7 @@
 """Unit and integration tests for mathematical, statistical, and algorithmic core upgrades."""
 from __future__ import annotations
 
+import itertools
 import tempfile
 import unittest
 
@@ -55,7 +56,9 @@ from trade_learning.theory import (
     DEPTH as THEORY_DEPTH,
     H as THEORY_H,
     SIGMA as THEORY_SIGMA,
+    action_table,
     channel_capacity,
+    conditional_log_likelihood,
     switching_regret_bound,
 )
 
@@ -247,6 +250,41 @@ class TestTheoryLowerBound(unittest.TestCase):
         for bad in ((0.0, 0.02, 30), (0.35, 0.0, 30), (0.35, 0.5, 30), (0.35, 0.02, 0), (0.35, 0.02, True)):
             with self.assertRaises(ValueError):
                 switching_regret_bound(*bad)
+
+    def test_switching_bound_holds_for_the_exact_reset_model(self):
+        """Compare the bound with DP regret in the reset model for which it is proven."""
+        horizon = 60
+        beliefs = make_belief_grid(121)
+        nodes, weights = roots_hermitenorm(41)
+        weights = weights / np.sqrt(2.0 * np.pi)
+        prior = beliefs[:, None]
+        for theta, kappa in ((0.15, 0.02), (0.15, 0.20), (0.35, 0.10), (0.65, 0.002)):
+            rows = action_table(theta)
+            bad = np.array([row["reward_bad"] for row in rows])
+            good = np.array([row["reward_good"] for row in rows])
+            kernels = np.zeros((11, len(beliefs), len(beliefs)))
+            for action, row in enumerate(rows):
+                depths = (row["bid_depth"], row["ask_depth"])
+                outcomes = itertools.product(*[(0, 1) if d >= 0 else (-1,) for d in depths])
+                for fills in outcomes:
+                    toxic, benign = (
+                        np.exp(conditional_log_likelihood(theta, h, 0, nodes, depths, fills)) for h in (1, -1)
+                    )
+                    mixture = prior * toxic + (1.0 - prior) * benign
+                    target = kappa + (1.0 - 2.0 * kappa) * prior * toxic / mixture
+                    high = np.clip(np.searchsorted(beliefs, target, side="right"), 1, len(beliefs) - 1)
+                    upper = (target - beliefs[high - 1]) / (beliefs[high] - beliefs[high - 1])
+                    source = np.broadcast_to(np.arange(len(beliefs))[:, None], target.shape)
+                    np.add.at(kernels[action], (source, high - 1), mixture * weights * (1.0 - upper))
+                    np.add.at(kernels[action], (source, high), mixture * weights * upper)
+            rewards = beliefs * bad[:, None] + (1.0 - beliefs) * good[:, None]
+            value = np.zeros(len(beliefs))
+            for _ in range(horizon):
+                value = np.max(rewards + kernels @ value, axis=0)
+            regret = horizon * 0.5 * (bad.max() + good.max()) - np.interp(0.5, beliefs, value)
+            bound = switching_regret_bound(theta, kappa, horizon)["regret_lower_bound"]
+            self.assertGreater(bound, 0.0)
+            self.assertLessEqual(bound, regret + 1e-9)
 
 
 class TestRegimeModeAndExplorationBaselines(unittest.TestCase):

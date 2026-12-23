@@ -704,7 +704,11 @@ def test_real_cached_days_parity_if_available() -> None:
 
 
 def test_cpp_speedup_at_least_15x() -> None:
-    """C++20 replay must deliver >= 15x speedup over pure-Python reference."""
+    """C++20 replay must deliver >= 15x speedup over pure-Python reference.
+
+    Both paths are single-threaded, so CPU time measures the same ratio as wall
+    time without failing when other processes compete for the cores.
+    """
     train_tape = make_synthetic_tape(1_200, seed=901, toxic_regime_prob=0.25)
     bench_tape = make_synthetic_tape(10_800, seed=902, toxic_regime_prob=0.25)
     cal = calibrate_on_training_days([build_replay_index(train_tape, 1_000)])
@@ -714,16 +718,16 @@ def test_cpp_speedup_at_least_15x() -> None:
     # Warm up both paths once
     run_replay(idx, build_strategy_ladder(cal)[5], cfg, backend="cpp")
 
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     r_py = run_replay(idx, build_strategy_ladder(cal)[5], cfg, backend="python")
-    t_py = time.perf_counter() - t0
+    t_py = time.process_time() - t0
 
     # Average 5 C++ runs to eliminate timer jitter on sub-5ms executions
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     r_cpp: ReplayResult | None = None
     for _ in range(5):
         r_cpp = run_replay(idx, build_strategy_ladder(cal)[5], cfg, backend="cpp")
-    t_cpp = (time.perf_counter() - t0) / 5.0
+    t_cpp = (time.process_time() - t0) / 5.0
 
     assert r_cpp is not None
     _assert_results_parity(r_py, r_cpp)
@@ -750,17 +754,17 @@ def test_cpp_speedup_at_least_15x() -> None:
                 bid_px=snap.bid_px, ask_px=snap.ask_px, bid_clips=1, ask_clips=1
             )
 
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     rp_py = run_replay(idx, _TouchPy(), cfg, backend="python", record_fills=False)
-    tp_py = time.perf_counter() - t0
+    tp_py = time.process_time() - t0
 
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     rp_cpp: ReplayResult | None = None
     for _ in range(5):
         rp_cpp = native.replay_precomputed_quotes_cpp(
             idx, bid_px, ask_px, config=cfg, strategy_name="TouchBench", record_fills=False
         )
-    tp_cpp = (time.perf_counter() - t0) / 5.0
+    tp_cpp = (time.process_time() - t0) / 5.0
     assert rp_cpp is not None
     _assert_results_parity(rp_py, rp_cpp, check_fills=False)
     precomp_speedup = tp_py / tp_cpp

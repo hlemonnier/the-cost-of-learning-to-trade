@@ -16,6 +16,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 from typing import Any
@@ -296,6 +297,9 @@ def _build_core_payload(core: dict[str, Any]) -> dict[str, Any]:
         "solver_u641_err": f"{u641['error_vs_ref']:+.6f}",
         "solver_noinfo_time": f"{noinfo_s['solve_seconds']:.2f}s",
         "bounds_rows": bounds_rows,
+        "bounds_theta": ", ".join(
+            f"{theta:.2f}" for theta in sorted({row["theta"] for row in core["theory_switching_bounds"]})
+        ),
         "tight_min": _fmt_pct(min(tight_vals), 1),
         "tight_max": _fmt_pct(max(tight_vals), 1),
         "vr_factor": f"{vr['rb_variance_reduction_factor']:.2f}×",
@@ -503,6 +507,10 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
     c_m2_m1 = contrasts_by[("M2_ExecFeedbackHMM_CJ", "M1_PublicHMM_CJ")]
 
     se_ratio = b3["hac_se_bps_day"] / m1["hac_se_bps_day"]
+    # The summary stores annualized Sharpe, sqrt(365) * mean / std, but not the daily std.
+    b3_std, m1_std = (
+        math.sqrt(365.0) * r["mean_net_pnl_bps_day"] / r["annualized_sharpe"] for r in (b3, m1)
+    )
     dd_cut_pct = 100.0 * (1.0 - m1["max_drawdown_bps"] / b3["max_drawdown_bps"])
     tardis_m1_b3 = abs(tardis_by["B3_AdaptiveEWMA_CJ"]["mean_net_pnl_bps_day"]) / abs(
         tardis_by["M1_PublicHMM_CJ"]["mean_net_pnl_bps_day"]
@@ -564,6 +572,9 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
         "b3_dd": _fmt_num(b3["max_drawdown_bps"], 1, commas=True),
         "b1_mean": _fmt_num(b1["mean_net_pnl_bps_day"], 2, commas=True),
         "se_ratio": f"{se_ratio:.1f}×",
+        "b3_std": _fmt_num(b3_std, 2),
+        "m1_std": _fmt_num(m1_std, 2),
+        "std_ratio": f"{b3_std / m1_std:.1f}×",
         "dd_cut_pct": f"{dd_cut_pct:.0f}%",
         "m1_b3_diff": _fmt_num(c_m1_b3["mean_diff_bps_day"], 2, signed=True),
         "m1_b1_diff": _fmt_num(c_m1_b1["mean_diff_bps_day"], 2, signed=True),
@@ -778,6 +789,7 @@ def _build_alpha_payload(
     m3_m1 = c_cons[("M3_LeadLagHMM_CJ", "M1_PublicHMM_CJ")]
     m4_m3 = c_cons[("M4_AsymSkewLeadLagHMM_CJ", "M3_LeadLagHMM_CJ")]
     m4_b3 = c_cons[("M4_AsymSkewLeadLagHMM_CJ", "B3_AdaptiveEWMA_CJ")]
+    m2_m1 = c_cons[("M2_ExecFeedbackHMM_CJ", "M1_PublicHMM_CJ")]
     m4_m3_opt = c_opt[("M4_AsymSkewLeadLagHMM_CJ", "M3_LeadLagHMM_CJ")]
     m2_m1_opt = c_opt[("M2_ExecFeedbackHMM_CJ", "M1_PublicHMM_CJ")]
 
@@ -836,6 +848,10 @@ def _build_alpha_payload(
         "m4_opt_mk5s": _fmt_num(m4_o["markout_bps_notional"], 3, signed=True),
         "m4_m3_opt_diff": _fmt_num(m4_m3_opt["mean_diff_bps_day"], 2, signed=True),
         "m4_m3_opt_t": f"{m4_m3_opt['t_stat_hac']:+.2f}",
+        "m2_m1_cons_diff": _fmt_num(m2_m1["mean_diff_bps_day"], 2, signed=True),
+        "m2_m1_cons_t": f"{m2_m1['t_stat_hac']:+.2f}",
+        "m2_m1_cons_p": f"{m2_m1['p_value_two_sided']:.3f}",
+        "m2_m1_cons_win": f"{int(round(m2_m1['win_rate'] * m2_m1['n_days']))}/{m2_m1['n_days']}",
         "m2_m1_opt_diff": _fmt_num(m2_m1_opt["mean_diff_bps_day"], 2, signed=True),
         "m2_m1_opt_p": f"{m2_m1_opt['p_value_two_sided']:.3f}",
         "m4_crash_opt": _fmt_num(reg_opt["crash"]["M4_AsymSkewLeadLagHMM_CJ"]["mean_net_pnl_bps_day"], 2, signed=True),

@@ -135,20 +135,24 @@ def _step_reward_table(theta: float, qmax: int, regime_mode: str) -> np.ndarray:
     return table
 
 
-def _mixture_welch(replicate_means: np.ndarray, alpha: float = 0.05) -> dict[str, float | list]:
-    """Equal two-model mixture estimate with Welch Student-t 95% interval."""
+def _mixture_welch(
+    replicate_means: np.ndarray, alpha: float = 0.05, *, weight0: float = 0.5
+) -> dict[str, float | list]:
+    """Two-model mixture estimate at ``P(M0) = weight0`` with a Welch Student-t interval."""
     arr = np.asarray(replicate_means, dtype=np.float64)
     if arr.ndim != 2 or arr.shape[0] != 2 or arr.shape[1] < 2:
         raise ValueError("replicate_means must have shape (2, replicates >= 2)")
     n_rep = arr.shape[1]
-    comp = arr.var(axis=1, ddof=1) / (4.0 * n_rep)
+    weights = np.array([weight0, 1.0 - weight0])
+    comp = weights * weights * arr.var(axis=1, ddof=1) / n_rep
     var = float(comp.sum())
     if var > 0.0:
         df = float(var * var / np.sum(comp * comp / (n_rep - 1)))
     else:
         df = float(2 * (n_rep - 1))
     se = float(np.sqrt(var))
-    mean = float(arr.mean())
+    # The pooled mean keeps the published equal-weight results bit-identical.
+    mean = float(arr.mean()) if weight0 == 0.5 else float(weights @ arr.mean(axis=1))
     radius = float(student_t.ppf(1.0 - alpha / 2.0, df)) * se
     return {
         "mean": mean,
@@ -176,6 +180,7 @@ def evaluate_policies_rb(
     unsubmitted fills). ``cv`` subtracts the exact zero-mean martingale
     ``sum_t (q_t + market_dq_t) * SIGMA * z_t``. ``rb`` replaces each step's
     realized payoff with its exact conditional expectation ``E[r_t | q_t, x_t, H_t, a_t]``.
+    ``prior_weight0`` sets both the policies' prior and the simulated model mixture.
     """
     spec = result.spec
     horizon = spec.horizon
@@ -311,7 +316,8 @@ def evaluate_policies_rb(
 
                 final_w = np.exp(log_w)
                 ent = -xlogy(final_w, final_w).sum(axis=1)
-                denom = 2.0 * replicates_per_model
+                share = prior_weight0 if model == 0 else 1.0 - prior_weight0
+                denom = replicates_per_model / share
                 diag_accum[pol]["final_true_w"] += float(final_w[:, model].mean()) / denom
                 diag_accum[pol]["final_entropy"] += float(ent.mean()) / denom
                 diag_accum[pol]["abstain_count"] += float(abstain_ct.mean()) / denom
@@ -325,18 +331,18 @@ def evaluate_policies_rb(
 
     policy_means = {
         pol: {
-            "raw": _mixture_welch(rep_raw[pol]),
-            "cv": _mixture_welch(rep_cv[pol]),
-            "rb": _mixture_welch(rep_rb[pol]),
+            "raw": _mixture_welch(rep_raw[pol], weight0=prior_weight0),
+            "cv": _mixture_welch(rep_cv[pol], weight0=prior_weight0),
+            "rb": _mixture_welch(rep_rb[pol], weight0=prior_weight0),
             "diagnostics": diag_accum[pol],
         }
         for pol in EVAL_POLICIES
     }
     contrasts = {}
     for p1, p2 in EVAL_CONTRASTS:
-        raw_est = _mixture_welch(rep_diff_raw[(p1, p2)])
-        cv_est = _mixture_welch(rep_diff_cv[(p1, p2)])
-        rb_est = _mixture_welch(rep_diff_rb[(p1, p2)])
+        raw_est = _mixture_welch(rep_diff_raw[(p1, p2)], weight0=prior_weight0)
+        cv_est = _mixture_welch(rep_diff_cv[(p1, p2)], weight0=prior_weight0)
+        rb_est = _mixture_welch(rep_diff_rb[(p1, p2)], weight0=prior_weight0)
         vr_rb = (
             float((raw_est["se"] / rb_est["se"]) ** 2) if rb_est["se"] > 0.0 else float("inf")
         )
@@ -639,7 +645,7 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        default=Path("results/bayes_adaptive"),
+        default=Path("outputs/reproduction/bayes_adaptive"),
         help="Destination directory for phase_boundary.csv and baseline_reconciliation.json",
     )
     parser.add_argument(

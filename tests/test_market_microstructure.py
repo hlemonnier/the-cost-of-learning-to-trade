@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 import pytest
 
+from trade_learning.market import backtest, frontier
 from trade_learning.market.backtest import (
     _fee_tier_pnl_from_rows,
     _result_to_compact_dict,
@@ -20,6 +23,7 @@ from trade_learning.market.data import (
     ChecksumVerificationError,
     DayTape,
     download_binance_um_archive,
+    load_binance_um_day,
     load_tardis_l2_day,
     make_synthetic_tape,
     parse_binance_bytes_for_test,
@@ -41,6 +45,7 @@ from trade_learning.market.replay import (
 )
 from trade_learning.market.strategies import (
     BayesianHMMCarteaJaimungalStrategy,
+    StaticTouchStrategy,
     StrategyParams,
     build_strategy_ladder,
 )
@@ -95,6 +100,65 @@ def test_checksum_verification_rejects_corrupt_archive(
         download_binance_um_archive(
             "SOLUSDT", "2024-01-01", "aggTrades", tmp_path, verify_checksum=True
         )
+
+
+def test_verified_load_rejects_unverified_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cache written with verification off must not satisfy a verified request."""
+    tape = make_synthetic_tape(60, seed=5)
+    downloads: list[bool] = []
+
+    def _fake_archive(
+        symbol: str, date: str, stream: str, raw_dir: Path, *, verify_checksum: bool
+    ) -> tuple[Path, str, str]:
+        downloads.append(verify_checksum)
+        return tmp_path / f"{stream}.zip", "0" * 64, "https://example.invalid"
+
+    base = "trade_learning.market.data."
+    quotes = (tape.quote_ts_ms, tape.bid_px, tape.bid_qty, tape.ask_px, tape.ask_qty, 1)
+    trades = (tape.trade_ts_ms, tape.trade_px, tape.trade_qty, tape.trade_side, 1)
+    monkeypatch.setattr(base + "download_binance_um_archive", _fake_archive)
+    monkeypatch.setattr(base + "_parse_binance_book_ticker_zip", lambda *a, **kw: quotes)
+    monkeypatch.setattr(base + "_parse_binance_agg_trades_zip", lambda *a: trades)
+
+    def _load(verify: bool) -> DayTape:
+        return load_binance_um_day(
+            "BTCUSDT", "2024-01-02", cache_dir=tmp_path, verify_checksum=verify
+        )
+
+    assert _load(False).provenance["checksum_verified"] is False
+    assert _load(True).provenance["checksum_verified"] is True
+    assert downloads == [False, False, True, True]
+    # The verified cache now serves both kinds of request without a new download.
+    assert _load(True).provenance["checksum_verified"] is True
+    assert _load(False).provenance["checksum_verified"] is True
+    assert len(downloads) == 4
+
+
+@pytest.mark.parametrize(
+    ("module", "argv"),
+    [
+        (backtest, []),
+        (backtest, ["--mode", "full"]),
+        (frontier, ["--mode", "smoke"]),
+        (frontier, []),
+    ],
+)
+def test_default_runs_never_write_to_curated_results(
+    module: ModuleType, argv: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Runs without --out-dir must leave the tracked results/ evidence alone."""
+
+    def _stop(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("stop before download")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(module, "load_binance_um_day", _stop)
+    with pytest.raises(RuntimeError, match="stop before download"):
+        module.main(argv)
+    assert not (tmp_path / "results").exists()
+    assert len(list((tmp_path / "outputs" / "reproduction").iterdir())) == 1
 
 
 def test_tardis_rejects_non_first_of_month(tmp_path: Path) -> None:
@@ -455,6 +519,61 @@ def test_calibration_hmm_and_extreme_shock_stability() -> None:
     assert np.all(np.isfinite(b))
     assert abs(float(np.sum(b)) - 1.0) < 1e-12
     assert b[2] > b[0]
+
+
+def test_asymmetry_stats_record_unclamped_regime_markouts() -> None:
+    """Favourable selection must stay visible in the regime diagnostics.
+
+    The quoting parameter is floored at zero. The diagnostic that tests whether
+    adverse selection is nonnegative must report the markout before that floor.
+    """
+    n = 9_000
+    rng = np.random.default_rng(11)
+    ts = 1_704_067_200_000 + np.arange(n, dtype=np.int64) * 200
+    side = rng.choice(np.array([-1, 1], dtype=np.int8), n // 5)
+    # Each trade prints at a displaced quote and the midpoint then reverts.
+    mid = 40_000.0 + np.cumsum(rng.normal(0.0, 0.05, n))
+    mid[::5] += 3.0 * side
+    bid = np.round(mid - 0.1, 1)
+    ask = np.round(mid + 0.1, 1)
+    tape = DayTape(
+        symbol="BTCUSDT",
+        date="2024-01-01",
+        source="mean_reverting_fixture",
+        tick_size=0.1,
+        quote_ts_ms=ts,
+        bid_px=bid,
+        bid_qty=np.full(n, 2.0),
+        ask_px=ask,
+        ask_qty=np.full(n, 2.0),
+        trade_ts_ms=ts[::5] + 50,
+        trade_px=np.where(side > 0, ask[::5], bid[::5]),
+        trade_qty=np.ones(n // 5),
+        trade_side=side,
+    )
+    cal = calibrate_on_training_days([build_replay_index(tape, 1_000)])
+    stats = cal.asymmetry_stats
+    assert stats["median_60s_adverse_selection_bps"] < 0.0
+    # Regimes with almost no touch fills fall back to the pooled value.
+    populated = [r for r in ("benign", "active", "toxic") if stats[f"{r}_regime_occupancy"] > 0.1]
+    assert len(populated) >= 2
+    assert all(stats[f"{r}_regime_mk5s_bps"] > 0.0 for r in populated)
+    np.testing.assert_array_equal(cal.hmm.regime_adverse_selection_bps, np.zeros(3))
+
+
+def test_breakeven_fee_does_not_depend_on_recorded_fills() -> None:
+    """Dropping per-fill records must not turn the breakeven fee into zero."""
+    idx = build_replay_index(make_synthetic_tape(600, seed=3), 1_000)
+    cfg = ReplayConfig(maker_fee_bps=0.5)
+    full = run_replay(idx, StaticTouchStrategy(), cfg)
+    light = run_replay(idx, StaticTouchStrategy(), cfg, record_fills=False)
+    expected = summarize_strategy_results([full], scope="x").breakeven_maker_fee_bps
+    assert expected != 0.0
+    actual = summarize_strategy_results([light], scope="x").breakeven_maker_fee_bps
+    assert actual == pytest.approx(expected, abs=1e-9)
+    # With taker fills the maker share is unknown, so no number can be reported.
+    mixed = replace(light, taker_fills=1)
+    assert np.isnan(summarize_strategy_results([mixed], scope="x").breakeven_maker_fee_bps)
 
 
 def test_newey_west_hac_clustering_and_fee_tier_equivalence() -> None:
