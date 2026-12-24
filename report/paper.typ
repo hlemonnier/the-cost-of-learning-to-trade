@@ -578,7 +578,7 @@ Sweeping `latency_ms` $in {0, 5, 10, 20, 50, 100}$ $times$ `maker_fee_bps` $in {
 #qfig(
   "/results/market/figures/fig6_breakeven_frontier.png",
   [*Figure 6:* 192-cell breakeven frontier for `M4` under conservative back-of-queue (A) vs. optimistic queue-priority upper bound (B), latency-curve crossing across strategies (C), and the exact 7-stage component attribution bridge from baseline `B3` to positive edge (D).],
-  width: 86%,
+  width: 81%,
 )
 
 // ============================================================================
@@ -589,8 +589,13 @@ Sweeping `latency_ms` $in {0, 5, 10, 20, 50, 100}$ $times$ `maker_fee_bps` $in {
 Synthesizing the information-theoretic bounds, the Chebyshev/Bayes-adaptive phase boundary, and the 40-day Binance/Tardis LOB backtests yields a unified desk decision framework:
 
 - *Thick, transparent CLOBs (`BTCUSDT`, `ETHUSDT`):* Bayesian HMM filtering of public order flow, realized volatility, and sweep intensity (`M1`) beats the adaptive baseline `B3`. Adding private feedback (`M2`) brings the portfolio no significant gain under either fill bound. Public data keeps arriving while the quoter abstains, avoiding the self-censoring trap of the synthetic model.
-- *Opaque, thin, or high-latency venues:* Private execution feedback (`M2` / active probing) improves per-fill edge by #mkt.m2_m1_edge bps/notional in the flash-crash window (#mkt.sol_m2_m1 bps/d on thinner `SOLUSDT`) and adds #alpha.m2_m1_opt_diff bps/d ($p = #alpha.m2_m1_opt_p$) under 32-day queue-priority fills but #alpha.m2_m1_cons_diff bps/d ($p = #alpha.m2_m1_cons_p$) under back-of-queue fills. It becomes economically decisive in the phase-boundary region identified by our theory and solver: *OTC/RFQ dealer streams, dark pools, thin altcoin books, and high-latency venues*.
+- *Opaque, thin, or high-latency venues:* Private execution feedback (`M2` / active probing) improves per-fill edge by #mkt.m2_m1_edge bps/notional in the flash-crash window (#mkt.sol_m2_m1 bps/d on thinner `SOLUSDT`) and adds a statistically insignificant #alpha.m2_m1_opt_diff bps/d ($p = #alpha.m2_m1_opt_p$) under 32-day queue-priority fills but #alpha.m2_m1_cons_diff bps/d ($p = #alpha.m2_m1_cons_p$) under back-of-queue fills. It becomes economically decisive in the phase-boundary region identified by our theory and solver: *OTC/RFQ dealer streams, dark pools, thin altcoin books, and high-latency venues*.
 - *Crossing breakeven on thick perpetual CLOBs* requires stacking three orthogonal levers isolated by our 192-cell frontier: (1) *HMM toxic defense + asymmetric one-sided pull-back* (`M4` $minus$ `B3` $= #alpha.m4_b3_diff$ bps/d conservative, 100% win rate), (2) *strictly causal cross-asset lead-lag & Hawkes alpha* (lifting zero-rebate queue-priority edge from $-0.364$ to #alpha.m4_opt_edge bps/not), and (3) *queue priority / VIP maker rebates* to clear the $approx$#front.queue_tax bps/not back-of-queue adverse-selection tax.
+
+#block(breakable: false, above: 0.70em)[
+  #set text(size: 7.85pt, fill: slate)
+  *Revision note (24 December 2026).* The replay now delivers private markouts to `M2` in fill order. Rerunning both studies on the same data changed only `M2` results and no conclusion. The largest change is the 32-day front-of-queue `M2` $minus$ `M1` gain, from +4.41 ($p = 0.086$) to #alpha.m2_m1_opt_diff bps/d ($p = #alpha.m2_m1_opt_p$).
+]
 
 // ============================================================================
 // REFERENCES
