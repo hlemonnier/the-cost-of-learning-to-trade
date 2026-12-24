@@ -322,6 +322,8 @@ def test_one_step_and_two_step_direct_quadrature_oracle(
     kappas = (0.002, 0.12)
     target = np.array([0.15, 0.35, 0.35, 0.15])
     two_step_errors = []
+    # The nested-quadrature oracle does not depend on the solver grid. Solve it once.
+    exp2 = _oracle_direct_q2(0, 0, target, 2, thetas, kappas, regime_mode)
     for wp, bp, gh in ((5, 9, 15), (9, 17, 25)):
         spec = JointSolverSpec(
             thetas=thetas,
@@ -346,7 +348,6 @@ def test_one_step_and_two_step_direct_quadrature_oracle(
             np.testing.assert_allclose(got1[legal], exp1[legal], atol=tol1, rtol=0.0)
 
         got2 = res.q_values("bayes", 2, 0, 0, target)
-        exp2 = _oracle_direct_q2(0, 0, target, 2, thetas, kappas, regime_mode)
         legal0 = admissible(np.array([0]), 2)[0]
         two_step_errors.append(float(np.max(np.abs(got2[legal0] - exp2[legal0]))))
     assert two_step_errors[1] < 0.0015
