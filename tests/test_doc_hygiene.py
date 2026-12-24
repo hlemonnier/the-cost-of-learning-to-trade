@@ -179,7 +179,8 @@ class TestRepositoryDocHygiene(unittest.TestCase):
         self.assertEqual(len(payload["core"]["bounds_rows"]), 9)
         self.assertGreaterEqual(len(payload["market"]["oos_rows"]), 6)
         self.assertGreaterEqual(payload["bayes"]["n_regimes_total"], 20)
-        self.assertEqual(payload["frontier"]["n_cells"], 192)
+        self.assertEqual(payload["frontier"]["n_cells"], 240)
+        self.assertEqual(payload["alpha"]["n_holdout_days"], 32)
         self.assertEqual(payload["alpha"]["n_oos_days"], 32)
 
 
@@ -297,68 +298,121 @@ class TestProseMatchesCuratedEvidence(unittest.TestCase):
             if rel.endswith((".md", ".typ")):
                 self.assertNotRegex(_read(rel), claim, f"{rel}: unsupported coverage claim")
 
-    def test_private_feedback_numbers_match_evidence(self):
-        """Every M2 table row and claim in the Markdown must follow results/."""
-        study = json.loads(_read("results/market/summary.json"))
-        regimes = json.loads(_read("results/market/multi_regime_summary.json"))
+    def test_market_tables_and_claims_match_evidence(self):
+        """Every ladder row and headline market claim must follow results/."""
+        week = json.loads(_read("results/market/summary.json"))
+        study = json.loads(_read("results/market/multi_regime_summary.json"))
+        holdout = study["holdout"]
 
-        def m2(rows, versus=None, scope=None):
+        def by_strategy(rows):
+            return {row["strategy"]: row for row in rows}
+
+        def contrast(rows, pair, scope=None):
             return next(
                 row for row in rows
-                if (row["strategy"] if versus is None else row["strategy_a"]).startswith("M2_")
-                and (versus is None or row["strategy_b"].startswith(versus))
+                if (row["strategy_a"][:2], row["strategy_b"][:2]) == pair
                 and (scope is None or row["scope"] == scope)
             )
 
-        week = m2(study["portfolio_oos_conservative"])
-        m1_week = next(r for r in study["portfolio_oos_conservative"] if r["strategy"].startswith("M1_"))
-        tardis = m2(study["tardis_l2_conservative"])
-        cons, opt = m2(regimes["portfolio_oos_conservative"]), m2(regimes["portfolio_oos_optimistic"])
-        diff = m2(study["paired_contrasts"], "M1_", "portfolio_oos_conservative")
-        sol = m2(study["paired_contrasts"], "M1_", "SOLUSDT_oos_conservative")
-        diff_cons = m2(regimes["paired_contrasts"], "M1_", "portfolio_all_conservative")
-        diff_opt = m2(regimes["paired_contrasts"], "M1_", "portfolio_all_optimistic")
-        wins = round(diff["win_rate"] * diff["n_days"])
-        wins_cons = round(diff_cons["win_rate"] * diff_cons["n_days"])
-        interval = f"[{diff['ci95_low_bps_day']:+.2f}, {diff['ci95_high_bps_day']:+.2f}]"
-        edge = week["net_pnl_bps_notional"] - m1_week["net_pnl_bps_notional"]
-        summary_row = (
-            f"| {cons['mean_net_pnl_bps_day']:.2f} | {cons['hac_se_bps_day']:.2f} "
-            f"| {cons['max_drawdown_bps']:,.1f} | {cons['net_pnl_bps_notional']:.3f} "
-            f"| {opt['mean_net_pnl_bps_day']:.2f} | {opt['net_pnl_bps_notional']:.3f} "
-            f"| {opt['markout_bps_notional']:.3f} |"
-        )
-        expected = {
-            "README.md": [summary_row],
-            self.report: [
-                summary_row,
-                f"| **{week['mean_net_pnl_bps_day']:.2f}** | **{week['hac_se_bps_day']:.2f}** "
-                f"| **{week['max_drawdown_bps']:,.1f}** | {week['net_pnl_bps_notional']:.3f} "
-                f"| `{week['spread_capture_bps_notional']:+.2f} / {week['markout_bps_notional']:+.2f} "
-                f"/ {week['residual_inventory_bps_notional']:+.2f}` | {week['total_maker_fills']:,} "
-                f"| {week['total_pickoff_fills']:,} | {week['mean_abs_inventory_clips']:.2f} |",
-                f"| **{diff['mean_diff_bps_day']:+.2f}** | {diff['hac_se_bps_day']:.2f} | `{interval}` "
-                f"| {diff['t_stat_hac']:+.2f} | {diff['p_value_two_sided']:.4f} "
-                f"| {wins}/{diff['n_days']} ({100 * diff['win_rate']:.0f}%) |",
-                f"| {tardis['mean_net_pnl_bps_day']:.2f} | {tardis['net_pnl_bps_notional']:.3f} "
-                f"| {tardis['total_maker_fills']:,} | {tardis['total_pickoff_fills']:,} |",
-                f"`{diff['mean_diff_bps_day']:+.2f} {interval} bps/day` ($p = {diff['p_value_two_sided']:.2f}$)",
-                f"`{edge:+.3f} bps/not` better per-fill edge",
-                f"`{sol['mean_diff_bps_day']:+.2f} bps/day` on thinner `SOLUSDT`",
-                f"`{diff_cons['mean_diff_bps_day']:+.2f} bps/day` ($t = {diff_cons['t_stat_hac']:+.2f}, "
-                f"p = {diff_cons['p_value_two_sided']:.3f}$, {wins_cons}/{diff_cons['n_days']} days won)",
-                f"`{diff_opt['mean_diff_bps_day']:+.2f} bps/day` under 32-day queue-priority fills "
-                f"(`p = {diff_opt['p_value_two_sided']:.3f}`)",
-                f"`{abs(diff_cons['mean_diff_bps_day']):.2f} bps/day` under 32-day back-of-queue fills "
-                f"(`p = {diff_cons['p_value_two_sided']:.3f}`)",
-            ],
+        periods = {
+            "oos": (by_strategy(study["portfolio_oos_conservative"]), by_strategy(study["portfolio_oos_optimistic"])),
+            "holdout": tuple(by_strategy(holdout[k]["portfolio"]) for k in ("conservative", "optimistic")),
         }
-        for rel, claims in expected.items():
-            text = _read(rel)
-            for claim in claims:
-                self.assertIn(claim, text, f"{rel}: M2 text does not match results/")
+        report, readme = (_read(rel).replace("**", "") for rel in (self.report, "README.md"))
+        for back, front in periods.values():
+            for name in ("B3_AdaptiveEWMA_CJ", *(n for n in back if n.startswith("M"))):
+                b, f = back[name], front[name]
+                self.assertIn(
+                    f"| `{name}` | {b['mean_net_pnl_bps_day']:.2f} | {b['hac_se_bps_day']:.2f} "
+                    f"| {b['max_drawdown_bps']:,.1f} | {b['net_pnl_bps_notional']:.3f} "
+                    f"| {f['mean_net_pnl_bps_day']:+.2f} | {f['hac_se_bps_day']:.2f} "
+                    f"| {f['net_pnl_bps_notional']:+.3f} | {f['markout_bps_notional']:+.3f} |",
+                    report,
+                )
+        (oos_back, oos_front), (hold_back, hold_front) = periods["oos"], periods["holdout"]
+        for name in oos_back:
+            if name[:2] in ("B0", "B1", "B2"):
+                continue
+            self.assertIn(
+                f"| `{name}` | {oos_back[name]['mean_net_pnl_bps_day']:.2f} "
+                f"| {oos_front[name]['mean_net_pnl_bps_day']:+.2f} "
+                f"| {oos_front[name]['net_pnl_bps_notional']:+.3f} "
+                f"| {hold_back[name]['mean_net_pnl_bps_day']:.2f} "
+                f"| {hold_front[name]['mean_net_pnl_bps_day']:+.2f} "
+                f"| {hold_front[name]['hac_se_bps_day']:.2f} "
+                f"| {hold_front[name]['net_pnl_bps_notional']:+.3f} |",
+                readme,
+            )
 
-    def test_daily_dispersion_and_private_feedback_claims(self):
+        for row in study["turnover_edge_splits"]:
+            pair = (row["strategy_a"][:2], row["strategy_b"][:2])
+            queue = {"portfolio_all_conservative": "Back", "portfolio_all_optimistic": "Front"}.get(row["scope"])
+            if queue is None or pair not in {("M1", "B3"), ("M2", "M1"), ("M3", "M1"), ("M4", "M3"), ("M5", "M4")}:
+                continue
+            paired = contrast(study["paired_contrasts"], pair, row["scope"])
+            self.assertIn(
+                f"| `{pair[0]} − {pair[1]}` | {queue} | {paired['mean_diff_bps_day']:+.2f} "
+                f"| {paired['t_stat_hac']:+.2f} | {row['turnover_effect_bps_day']:+.2f} "
+                f"| {row['edge_effect_bps_day']:+.2f} |",
+                report,
+            )
+
+        m5 = hold_front["M5_FillEdge"]
+        interval = f"[{m5['ci95_low_bps_day']:+.2f}, {m5['ci95_high_bps_day']:+.2f}]"
+        lead = contrast(holdout["optimistic"]["paired_contrasts"], ("M5", "M4"))
+        private = contrast(holdout["conservative"]["paired_contrasts"], ("M2", "M1"))
+        private_week = contrast(week["paired_contrasts"], ("M2", "M1"), "portfolio_oos_conservative")
+        private_oos = contrast(study["paired_contrasts"], ("M2", "M1"), "portfolio_all_conservative")
+        for text in (report, readme):
+            self.assertIn(f"`{m5['mean_net_pnl_bps_day']:+.2f} bps/day`", text)
+            self.assertIn(interval, text)
+        for claim in (
+            f"by `{lead['mean_diff_bps_day']:+.2f}` ($t = {lead['t_stat_hac']:+.2f}$)",
+            f"`{private['mean_diff_bps_day']:+.2f} bps/day` ($p = {private['p_value_two_sided']:.3f}$)",
+            f"`{private_week['mean_diff_bps_day']:+.2f} [{private_week['ci95_low_bps_day']:+.2f}, "
+            f"{private_week['ci95_high_bps_day']:+.2f}] bps/day` ($p = {private_week['p_value_two_sided']:.3f}$)",
+            f"`{private_oos['mean_diff_bps_day']:+.2f} bps/day` ($t = {private_oos['t_stat_hac']:+.2f}",
+        ):
+            self.assertIn(claim, report)
+
+        for back, _ in periods.values():
+            for name, row in back.items():
+                self.assertLess(row["mean_net_pnl_bps_day"], 0.0, f"{name} now gains from the back of the queue")
+        self.assertGreater(m5["ci95_low_bps_day"], 0.0)
+        self.assertLess(hold_front["M4_AsymSkewLeadLagHMM_CJ"]["mean_net_pnl_bps_day"], 0.0)
+
+    def test_frontier_counts_match_cells(self):
+        frontier = json.loads(_read("results/market/breakeven_frontier.json"))["cells"]
+        positive = [c for c in frontier if c["net_pnl_bps_notional"] > 0.0]
+        free = {(c["strategy"], c["fill_model"]) for c in positive if c["maker_fee_bps"] == 0.0}
+        self.assertEqual(free, {("M5_FillEdge", "optimistic")})
+        for rel in (self.report, "README.md"):
+            self.assertIn(f"`{len(positive)}/{len(frontier)}`", _read(rel))
+
+    def test_exploration_and_simulation_claims_match_evidence(self):
+        cells = json.loads(_read("results/exploration_map.json"))["cells"]
+        gain = {(c["flow"], c["theta"], c["kappa"]): c["gain_vs_noinfo"] for c in cells}
+        worse = {cell for cell, row in gain.items() if row["belief_ucb"] < 0.0}
+        self.assertTrue(all(cell in worse for cell in gain if cell[1] == 0.15 or cell[2] == 0.10))
+        for rel in (self.report, "README.md"):
+            self.assertIn(f"in {len(worse)} of {len(gain)} settings", _read(rel))
+        ratio = gain["symmetric", 0.65, 0.002]["active"] / gain["benign_toxic", 0.65, 0.002]["active"]
+        report = _read(self.report).replace("**", "")
+        self.assertIn(f"exact values give {ratio:.1f}×", report)
+        for (flow, theta, kappa), row in gain.items():
+            if theta >= 0.35:
+                label = "Symmetric" if flow == "symmetric" else "Benign–toxic"
+                self.assertIn(
+                    f"| {label} | `({theta}, {kappa})` | {row['active']:+.3f} "
+                    f"| {row['belief_ucb']:+.3f} | {row['voi1']:+.3f} |",
+                    report,
+                )
+        for row in json.loads(_read("results/bayes_adaptive/phase_boundary_monte_carlo.json")):
+            low, high = row["simulated_ci95"]
+            self.assertIn(f"`{row['simulated_gain']:+.4f}` `[{low:+.4f}, {high:+.4f}]`", report)
+            self.assertIn(f"`{row['simulated_gain']:+.4f}`", _read("README.md"))
+
+    def test_daily_dispersion_claims(self):
         daily: dict[str, dict[str, list[float]]] = {}
         for row in _csv_rows("results/market/oos_daily_conservative.csv"):
             by_date = daily.setdefault(row["strategy"], {})
@@ -368,27 +422,31 @@ class TestProseMatchesCuratedEvidence(unittest.TestCase):
             for name, by_date in daily.items()
         }
         b3, m1 = std["B3_AdaptiveEWMA_CJ"], std["M1_PublicHMM_CJ"]
-        report = _read(self.report)
-        self.assertIn(f"standard deviation **{b3 / m1:.1f}×** (`{b3:.2f} -> {m1:.2f} bps/day`)", report)
-        payload, paper = _paper_payload(), _read(self.paper)
+        self.assertIn(
+            f"standard deviation **{b3 / m1:.1f}×** (`{b3:.2f} -> {m1:.2f} bps/day`)", _read(self.report),
+        )
+        payload = _paper_payload()["market"]
         self.assertEqual(
-            [payload["market"][key] for key in ("std_ratio", "b3_std", "m1_std")],
+            [payload[key] for key in ("std_ratio", "b3_std", "m1_std")],
             [f"{b3 / m1:.1f}×", f"{b3:.2f}", f"{m1:.2f}"],
         )
-        self.assertIn("standard deviation *#mkt.std_ratio* (#mkt.b3_std $->$ #mkt.m1_std bps/day)", paper)
+        self.assertIn(
+            "standard deviation *#mkt.std_ratio* (#mkt.b3_std $->$ #mkt.m1_std bps/day)", _read(self.paper),
+        )
 
-        contrast = next(
-            row for row in _csv_rows("results/market/multi_regime_contrasts.csv")
-            if row["scope"] == "portfolio_all_conservative"
-            and (row["strategy_a"][:2], row["strategy_b"][:2]) == ("M2", "M1")
+    def test_benchmark_table_matches_evidence(self):
+        day = json.loads(_read("results/market/cpp_benchmark.json"))["binance_l1_day"]
+        summary = day["summary"]
+        self.assertEqual(summary["max_py_vs_cpp_diff"], 0.0)
+        report = _read(self.report).replace("**", "")
+        full, fast = summary["overall_ladder_speedup_x"], summary["overall_ladder_fast_speedup_x"]
+        self.assertIn(
+            f"| `B0..M2` ladder | {summary['total_ladder_python_ms']:,.1f} "
+            f"| {summary['total_ladder_cpp_ms']:,.1f} | {summary['total_ladder_cpp_fast_ms']:,.1f} "
+            f"| {full:.1f}× / {fast:.1f}× |",
+            report,
         )
-        self.assertLess(float(contrast["p_value_two_sided"]), 0.05)
-        claim = f"`{float(contrast['mean_diff_bps_day']):+.2f} bps/day`"
-        self.assertIn(claim, report, "The significant negative M2 - M1 result must be reported")
-        self.assertEqual(
-            payload["alpha"]["m2_m1_cons_diff"], f"{float(contrast['mean_diff_bps_day']):+.2f}",
-        )
-        self.assertGreaterEqual(paper.count("#alpha.m2_m1_cons_diff"), 2)
+        self.assertIn(f"{full:.1f}×–{fast:.1f}×", _read("README.md"))
 
 
 if __name__ == "__main__":

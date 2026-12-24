@@ -1,6 +1,6 @@
 # Reproducing the Study
 
-All commands run from the repository root. Core synthetic benchmarks, Bayes-adaptive sweeps, and the default `pytest` suite run offline with no API keys or GPU. The real-market LOB backtests download free, unauthenticated public data from `data.binance.vision` (with official `.CHECKSUM` SHA-256 verification) and Tardis public 1st-of-month L2 archives.
+All commands run from the repository root. Core synthetic benchmarks, Bayes-adaptive sweeps, and the default `pytest` suite run offline with no API keys or GPU. The real-market LOB backtests download free, unauthenticated public data from `data.binance.vision` (with official `.CHECKSUM` SHA-256 verification). An optional L2 study uses Tardis public 1st-of-month archives.
 
 ## Installation
 
@@ -39,7 +39,7 @@ python -m pytest -v -W error tests/
 python verification/verify_pipeline.py --out outputs/reproduction/pipeline
 ```
 
-`pytest` executes all seven test modules (`test_doc_hygiene.py`, `test_invariants.py`, `test_core_upgrades.py`, `test_bayes_adaptive.py`, `test_market_microstructure.py`, `test_cpp_parity.py`, `test_market_alpha.py`) with warnings promoted to errors. `verify_pipeline.py` launches two independent cold-cache subprocesses and checks exact equality across all 672 smoke episode records.
+`pytest` executes all nine test modules (`test_doc_hygiene.py`, `test_invariants.py`, `test_core_upgrades.py`, `test_bayes_adaptive.py`, `test_market_microstructure.py`, `test_execution_model.py`, `test_fill_edge.py`, `test_cpp_parity.py`, `test_market_alpha.py`) with warnings promoted to errors. `verify_pipeline.py` launches two independent cold-cache subprocesses and checks exact equality across all 672 smoke episode records.
 
 ### Real-market replay parity
 
@@ -49,7 +49,7 @@ Run this once to download the three public BTCUSDT days and compare Python and C
 TCLT_FETCH_PARITY=1 python -m pytest -v -W error tests/test_cpp_parity.py::test_real_cached_days_parity_if_available
 ```
 
-The test calibrates on Binance L1 for 2023-08-12 and replays Binance L1 for 2023-08-17 and Tardis five-level L2 for 2024-01-01. It checks the source hashes and event counts against [the published study](results/market/summary.json). The same check is available in GitHub Actions by selecting `market_parity` when running **End-to-end reproduction** manually. Enabling it requires both feeds and fails on download or verification errors.
+The test calibrates on Binance L1 for 2023-08-12 and replays Binance L1 for 2023-08-17 and Tardis five-level L2 for 2024-01-01. It checks the source hashes and event counts, for Binance against [the published study](results/market/summary.json). The same check is available in GitHub Actions by selecting `market_parity` when running **End-to-end reproduction** manually. Enabling it requires both feeds and fails on download or verification errors.
 
 Subsequent offline runs reuse complete `.npz` and `.json` pairs from `data/cache/` or the legacy `/tmp/tclt_market_cache/`. Without both Binance days, the offline test skips. With only the Binance days, it checks L1 alone.
 
@@ -63,7 +63,7 @@ python -m trade_learning.bayes_adaptive.phase_boundary \
 
 Reproduces both `baseline_reconciliation.json` (`17x33x33 GH25`, 30,000 paired Rao-Blackwellized trajectories) and the 20-regime `phase_boundary.csv` (`13x25x25 GH19`) using compact `int8` policy storage.
 
-## 3. Real-Market LOB Microstructure Backtest (Public Binance Vision + Tardis L2)
+## 3. Real-Market LOB Microstructure Backtest (Public Binance Vision)
 
 Without an output option, market and Bayes-adaptive runs write under `outputs/reproduction/`. To replace the curated evidence deliberately, pass `--out-dir results/market` or `--out results/bayes_adaptive`.
 
@@ -76,7 +76,7 @@ python -m trade_learning.market.backtest \
   --cache-dir data/cache
 ```
 
-Full 40-day / 120-asset-day multi-regime walk-forward study (`2023-08-08..2023-09-16` × `BTCUSDT`/`ETHUSDT`/`SOLUSDT`, 32 strict OOS days = 96 OOS asset-days, standalone causal 5s IC, `B0..M4`, 192-cell breakeven frontier, and `fig5`/`fig6`; ~2 min with C++20 on Apple Silicon):
+Full 216-asset-day study: 40 days (`2023-08-08..2023-09-16` × `BTCUSDT`/`ETHUSDT`/`SOLUSDT`, 32 strict OOS days), the 32-day holdout (every sixth day from `2023-09-17` to `2024-03-21`), standalone causal 5s IC, `B0..M5`, 240-cell breakeven frontier, and `fig5`/`fig6`. Once the data is cached it takes about 8 minutes with C++20 on 4 x86-64 cores:
 
 ```bash
 python -m trade_learning.market.frontier \
@@ -94,13 +94,29 @@ python -m trade_learning.market.frontier \
   --cache-dir data/cache
 ```
 
-Baseline 33-day Binance + 6-day Tardis 5-level L2 study (`fig1..fig4`):
+Baseline 33-asset-day Binance study (`fig1..fig4`):
 
 ```bash
 python -m trade_learning.market.backtest \
   --mode full \
   --out outputs/reproduction/market_full \
-  --cache-dir data/cache
+  --cache-dir data/cache \
+  --skip-l2
+```
+
+Without `--skip-l2`, the same command also replays six Tardis five-level L2 asset-days and adds their table to the output. The published results leave them out: they have not been rerun since the fill model was corrected.
+
+If `data.binance.vision` is unreachable, the same files are served by its public storage bucket. Point the loader there with
+
+```bash
+export TCLT_BINANCE_UM_BASE=https://s3-ap-northeast-1.amazonaws.com/data.binance.vision/data/futures/um/daily
+```
+
+C++20 against Python timings, from the cached `BTCUSDT` days:
+
+```bash
+python verification/benchmark_replay.py --cache-dir data/cache \
+  --out outputs/reproduction/cpp_benchmark.json
 ```
 
 All downloaded raw tick/L2 archives stay inside gitignored `data/cache` and are never committed to Git.
@@ -112,6 +128,15 @@ python verification/verify_environment.py
 python verification/verify_theory.py --output outputs/reproduction/theory
 python verification/verify_control.py --quick --output outputs/reproduction/reduced_control.json
 python verification/verify_numerical_contract.py --out outputs/reproduction/numerical_contract
+```
+
+Two more scripts check the claims about exploration and Bayes-adaptive gains without the policies' own simulations or value tables:
+
+```bash
+# Exact value of each exploration rule in 18 settings
+python verification/exploration_map.py --out outputs/reproduction/exploration_map.json
+# Simulation of the three largest Bayes-adaptive gains
+python verification/check_phase_boundary.py --out outputs/reproduction/phase_boundary_monte_carlo.json
 ```
 
 `verify_theory.py` also recomputes the published switching bounds against reset-model regret, on the standard and refined grids, and writes `reset_model_bounds.json`.
