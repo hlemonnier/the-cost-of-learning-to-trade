@@ -255,6 +255,13 @@ class TestProseMatchesCuratedEvidence(unittest.TestCase):
         self.assertNotIn("strictly monotonic frontier cells", _read(self.report))
         self.assertNotIn("strictly monotonic cells", _read(self.paper))
 
+    def test_regime_detection_coverage_is_not_claimed(self):
+        """No result measures what share of toxic regimes public order flow reveals."""
+        claim = re.compile(r"\d+\s*%\s+of\s+toxic|virtually the entire regime", re.IGNORECASE)
+        for rel in _git_tracked_files():
+            if rel.endswith((".md", ".typ")):
+                self.assertNotRegex(_read(rel), claim, f"{rel}: unsupported coverage claim")
+
     def test_daily_dispersion_and_private_feedback_claims(self):
         daily: dict[str, dict[str, list[float]]] = {}
         for row in _csv_rows("results/market/oos_daily_conservative.csv"):
