@@ -14,6 +14,12 @@ on:
 permissions:
   contents: read
 
+# A new commit cancels the runs it replaces on the same pull request. Every other
+# run gets its own group, so runs on main and manual runs always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   static-and-tests:
     runs-on: ubuntu-latest
@@ -28,14 +34,19 @@ jobs:
         env:
           TCLT_REQUIRE_CPP: '1'
         run: |
-          python -m pip install -e ".[dev]" typst
+          python -m pip install -e ".[dev]" typst pytest-xdist
           python -c "from trade_learning.market.native import HAS_CPP_EXT, BACKEND; assert HAS_CPP_EXT and BACKEND == 'cpp', (HAS_CPP_EXT, BACKEND)"
       - name: Lint Python sources with Ruff (strict E/F, zero ignores)
         run: ruff check src tests verification report setup.py
       - name: Run full test suite with optional real-market parity
         env:
           TCLT_FETCH_PARITY: ${{ inputs.market_parity && '1' || '0' }}
-        run: python -m pytest -v -W error tests/
+        run: >-
+          python -m pytest -v -W error -n auto --dist worksteal --durations=10 tests/
+          --deselect tests/test_cpp_parity.py::test_cpp_speedup_at_least_15x
+      # Timing needs an idle machine, so this test runs after the parallel suite.
+      - name: Check C++20 replay speedup on its own
+        run: python -m pytest -v -W error tests/test_cpp_parity.py::test_cpp_speedup_at_least_15x
       - name: Verify deterministic PDF build matches committed paper
         run: |
           python report/build_pdf.py --check-determinism --out /tmp/rebuilt_paper.pdf
