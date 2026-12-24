@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import itertools
+import json
+from pathlib import Path
 import tempfile
 import unittest
 
@@ -59,8 +61,12 @@ from trade_learning.theory import (
     action_table,
     channel_capacity,
     conditional_log_likelihood,
+    reset_model_regret,
     switching_regret_bound,
 )
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class _FixedModelFit:
@@ -251,40 +257,76 @@ class TestTheoryLowerBound(unittest.TestCase):
             with self.assertRaises(ValueError):
                 switching_regret_bound(*bad)
 
-    def test_switching_bound_holds_for_the_exact_reset_model(self):
-        """Compare the bound with DP regret in the reset model for which it is proven."""
-        horizon = 60
-        beliefs = make_belief_grid(121)
-        nodes, weights = roots_hermitenorm(41)
-        weights = weights / np.sqrt(2.0 * np.pi)
-        prior = beliefs[:, None]
-        for theta, kappa in ((0.15, 0.02), (0.15, 0.20), (0.35, 0.10), (0.65, 0.002)):
+    def test_reset_model_regret_matches_grid_free_short_horizons(self):
+        """T=1 and T=2 have exact answers that need no belief grid.
+
+        Failure modes covered here and below: a wrong prior or benchmark (T=1), a
+        wrong posterior or switching step (T=2), interpolation bias of the wrong
+        sign, underflow at extreme quadrature nodes, and unchecked inputs.
+        """
+        # A fine trapezoid resolves the kink where the best action changes. The
+        # solver's 81 Gauss-Hermite nodes leave an error of up to 5e-5 there.
+        nodes = np.linspace(-9.0, 9.0, 20_001)
+        weights = np.exp(-nodes * nodes / 2.0) / np.sqrt(2.0 * np.pi) * (nodes[1] - nodes[0])
+        for theta, kappa in ((0.15, 0.20), (0.35, 0.02), (0.65, 0.002)):
             rows = action_table(theta)
             bad = np.array([row["reward_bad"] for row in rows])
             good = np.array([row["reward_good"] for row in rows])
-            kernels = np.zeros((11, len(beliefs), len(beliefs)))
-            for action, row in enumerate(rows):
-                depths = (row["bid_depth"], row["ask_depth"])
-                outcomes = itertools.product(*[(0, 1) if d >= 0 else (-1,) for d in depths])
-                for fills in outcomes:
+            gap_bad, gap_good = (bad.max() - bad)[:, None], (good.max() - good)[:, None]
+            first = 0.5 * (gap_bad + gap_good)[:, 0]
+            self.assertAlmostEqual(reset_model_regret(theta, kappa, 1), first.min(), delta=1e-12)
+            totals = []
+            for action, (bid, ask) in enumerate(ACTIONS):
+                depths = (bid, ask) if action < 9 else (-1, -1)
+                future = 0.0
+                for fills in itertools.product(*[(0, 1) if d >= 0 else (-1,) for d in depths]):
                     toxic, benign = (
                         np.exp(conditional_log_likelihood(theta, h, 0, nodes, depths, fills)) for h in (1, -1)
                     )
-                    mixture = prior * toxic + (1.0 - prior) * benign
-                    target = kappa + (1.0 - 2.0 * kappa) * prior * toxic / mixture
-                    high = np.clip(np.searchsorted(beliefs, target, side="right"), 1, len(beliefs) - 1)
-                    upper = (target - beliefs[high - 1]) / (beliefs[high] - beliefs[high - 1])
-                    source = np.broadcast_to(np.arange(len(beliefs))[:, None], target.shape)
-                    np.add.at(kernels[action], (source, high - 1), mixture * weights * (1.0 - upper))
-                    np.add.at(kernels[action], (source, high), mixture * weights * upper)
-            rewards = beliefs * bad[:, None] + (1.0 - beliefs) * good[:, None]
-            value = np.zeros(len(beliefs))
-            for _ in range(horizon):
-                value = np.max(rewards + kernels @ value, axis=0)
-            regret = horizon * 0.5 * (bad.max() + good.max()) - np.interp(0.5, beliefs, value)
-            bound = switching_regret_bound(theta, kappa, horizon)["regret_lower_bound"]
+                    joint_bad = 0.5 * ((1.0 - kappa) * toxic + kappa * benign)
+                    joint_good = 0.5 * (kappa * toxic + (1.0 - kappa) * benign)
+                    future += weights @ np.min(gap_bad * joint_bad + gap_good * joint_good, axis=0)
+                totals.append(first[action] + future)
+            self.assertAlmostEqual(reset_model_regret(theta, kappa, 2), min(totals), delta=6e-5)
+
+    def test_reset_model_regret_numerics_and_validation(self):
+        coarse, medium, fine = (reset_model_regret(0.65, 0.002, 60, points, 41) for points in (41, 81, 161))
+        self.assertLessEqual(coarse, medium + 1e-12)
+        self.assertLessEqual(medium, fine + 1e-12)
+        self.assertLess(fine - medium, medium - coarse)
+        self.assertTrue(np.isfinite(reset_model_regret(0.65, 0.02, 3, 41, 321)))
+        self.assertGreater(reset_model_regret(0.35, 0.02, 60), reset_model_regret(0.35, 0.02, 30))
+        for bad in ((0.0, 0.02, 30), (0.35, 0.0, 30), (0.35, 0.5, 30), (0.35, 0.02, 0), (0.35, 0.02, True)):
+            with self.assertRaises(ValueError):
+                reset_model_regret(*bad)
+        for points, quadrature in ((2, 81), (321, 0)):
+            with self.assertRaises(ValueError):
+                reset_model_regret(0.35, 0.02, 30, points, quadrature)
+
+    def test_switching_bound_holds_for_the_exact_reset_model(self):
+        """Compare the bound with DP regret in the reset model for which it is proven."""
+        for theta, kappa in itertools.product((0.15, 0.35, 0.50, 0.65), (0.002, 0.02, 0.10, 0.20)):
+            bound = switching_regret_bound(theta, kappa, 300)["regret_lower_bound"]
             self.assertGreater(bound, 0.0)
-            self.assertLessEqual(bound, regret + 1e-9)
+            self.assertLessEqual(bound, reset_model_regret(theta, kappa, 300))
+
+    def test_published_reset_model_tightness_is_reproducible(self):
+        evidence = json.loads((REPO_ROOT / "results/core_benchmarks.json").read_text(encoding="utf-8"))
+        rows = evidence["theory_switching_bounds"]
+        self.assertEqual(len(rows), 9)
+        for row in rows:
+            cell = (row["theta"], row["kappa"], row["horizon"])
+            bound = switching_regret_bound(*cell)["regret_lower_bound"]
+            regret = reset_model_regret(*cell)
+            self.assertAlmostEqual(row["regret_lower_bound"], bound, delta=6e-6, msg=cell)
+            self.assertAlmostEqual(row["reset_model_dp_regret"], regret, delta=6e-7, msg=cell)
+            self.assertAlmostEqual(row["reset_model_tightness_ratio"], bound / regret, delta=6e-7, msg=cell)
+        omitted = [
+            100.0 * switching_regret_bound(0.15, kappa, 300)["regret_lower_bound"] / reset_model_regret(0.15, kappa, 300)
+            for kappa in sorted({row["kappa"] for row in rows})
+        ]
+        appendix = (REPO_ROOT / "docs/mathematical_appendix.md").read_text(encoding="utf-8")
+        self.assertIn(f"{min(omitted):.1f}%–{max(omitted):.1f}% of reset-model regret", appendix)
 
 
 class TestRegimeModeAndExplorationBaselines(unittest.TestCase):

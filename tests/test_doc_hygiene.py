@@ -217,21 +217,56 @@ class TestProseMatchesCuratedEvidence(unittest.TestCase):
             checked += 1
         self.assertGreaterEqual(checked, 13)
 
-    def test_tightness_range_names_the_published_theta_grid(self):
+    def test_tightness_range_compares_the_bound_with_its_own_model(self):
         rows = json.loads(_read("results/core_benchmarks.json"))["theory_switching_bounds"]
         published = sorted({row["theta"] for row in rows})
         benchmark = json.loads(_read("configs/protocol.json"))["theta_grid"]
         self.assertNotEqual(published, benchmark, "Published cells now cover the benchmark grid")
         grid = ", ".join(f"{theta:.2f}" for theta in published)
-        for rel in ("README.md", "docs/mathematical_appendix.md", self.report):
-            for line in _read(rel).splitlines():
-                if "13.0%–68.3%" in line:
-                    self.assertIn(grid, line, f"{rel}: tightness range without its theta grid")
-        self.assertEqual(_paper_payload()["core"]["bounds_theta"], grid)
+        ratios = [100.0 * row["reset_model_tightness_ratio"] for row in rows]
+        claim = f"{min(ratios):.1f}%–{max(ratios):.1f}%"
+        full_model = [100.0 * row["tightness_ratio"] for row in rows]
+        superseded = f"{min(full_model):.1f}%–{max(full_model):.1f}%"
+        for rel, count in (("README.md", 2), ("docs/mathematical_appendix.md", 1), (self.report, 2)):
+            text = _read(rel)
+            self.assertNotIn(superseded, text, f"{rel}: range still divides by full-model regret")
+            lines = [line for line in text.splitlines() if claim in line]
+            self.assertEqual(len(lines), count, f"{rel}: expected {count} statements of {claim}")
+            for line in lines:
+                self.assertIn(grid, line, f"{rel}: tightness range without its theta grid")
+                self.assertRegex(line, r"reset(?: switching)?[- ]model", f"{rel}: tightness range without its model")
+        core = _paper_payload()["core"]
+        self.assertEqual(core["bounds_theta"], grid)
+        self.assertEqual(f"{core['tight_min']}–{core['tight_max']}", claim)
         paper_claims = [line for line in _read(self.paper).splitlines() if "#core.tight_min" in line]
         self.assertGreaterEqual(len(paper_claims), 2)
         for line in paper_claims:
             self.assertIn("#core.bounds_theta", line)
+            self.assertRegex(line, r"reset(?: switching)?[- ]model")
+            self.assertNotRegex(line, r"#core\.tight_max\* of (the )?full")
+
+    def test_switching_bound_table_matches_evidence(self):
+        rows = json.loads(_read("results/core_benchmarks.json"))["theory_switching_bounds"]
+        source = {(f"{row['theta']:.2f}", f"{row['kappa']:.3f}"): row for row in rows}
+        columns = (
+            "tracking_lower_bound", "tradeoff_lower_bound", "regret_lower_bound", "reset_model_dp_regret",
+        )
+        checked = set()
+        for line in _read(self.report).splitlines():
+            cells = [cell.strip().strip("*") for cell in line.strip().strip("|").split("|")]
+            if len(cells) != 7 or tuple(cells[:2]) not in source:
+                continue
+            row = source[tuple(cells[:2])]
+            for text, column in zip(cells[2:6], columns):
+                self.assertAlmostEqual(float(text), row[column], delta=6e-5, msg=f"{cells[:2]} {column}")
+            self.assertEqual(cells[5], f"{row['reset_model_dp_regret']:.4f}", cells[:2])
+            self.assertEqual(cells[6], f"{100.0 * row['reset_model_tightness_ratio']:.1f}%", cells[:2])
+            checked.add(tuple(cells[:2]))
+        self.assertEqual(checked, set(source))
+        paper = {(row["theta"], row["kappa"]): row for row in _paper_payload()["core"]["bounds_rows"]}
+        for cell, row in source.items():
+            ratio = 100.0 * row["regret_lower_bound"] / row["reset_model_dp_regret"]
+            self.assertEqual(paper[cell]["tight"], f"{ratio:.1f}%", cell)
 
     def test_frontier_monotonicity_claim_matches_cells(self):
         cells = json.loads(_read("results/market/breakeven_frontier.json"))["cells"]

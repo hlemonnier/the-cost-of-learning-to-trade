@@ -233,7 +233,7 @@ def _build_core_payload(core: dict[str, Any]) -> dict[str, Any]:
     bounds_rows = []
     tight_vals = []
     for row in core["theory_switching_bounds"]:
-        tight_pct = 100.0 * row["tightness_ratio"]
+        tight_pct = 100.0 * row["reset_model_tightness_ratio"]
         tight_vals.append(tight_pct)
         bounds_rows.append({
             "theta": f"{row['theta']:.2f}",
@@ -241,7 +241,7 @@ def _build_core_payload(core: dict[str, Any]) -> dict[str, Any]:
             "tracking": f"{row['tracking_lower_bound']:.4f}",
             "tradeoff": f"{row['tradeoff_lower_bound']:.4f}",
             "combined": f"{row['regret_lower_bound']:.4f}",
-            "dp": f"{row['exact_dp_regret_qmax5']:.4f}",
+            "dp": f"{row['reset_model_dp_regret']:.4f}",
             "tight": _fmt_pct(tight_pct, 1),
             "highlight": tight_pct >= 50.0,
         })
