@@ -289,6 +289,82 @@ def test_strict_zero_lookahead_prefix_invariance() -> None:
             assert np.array_equal(ba, bb), f"HMM belief lookahead in {sa.name}!"
 
 
+class _MarkoutRecorder:
+    """Quote both touches every step and record when each markout is delivered."""
+
+    name = "markout_recorder"
+
+    def reset(self, symbol: str, tick_size: float) -> None:
+        self.delivered: list[tuple[int, int, int]] = []
+
+    def on_step(self, snap: MarketSnapshot, fb: PrivateExecutionFeedback) -> QuoteAction:
+        self.delivered += [(snap.ts_ms, mk.fill_ts_ms, mk.side) for mk in fb.matured_markouts]
+        return QuoteAction(bid_px=snap.bid_px, ask_px=snap.ask_px, bid_clips=1, ask_clips=1)
+
+
+@pytest.mark.parametrize(
+    ("latency_ms", "feedback_ms", "ask_fill", "bid_fill", "expected"),
+    [
+        # Same step, ask filled first: fill order, not bid first.
+        (50, 1_000, 1_300, 1_700, [(3_000, 1_300, -1), (3_000, 1_700, 1)]),
+        # Latency pick-offs on the old quotes follow the same rule.
+        (400, 1_000, 1_100, 1_300, [(3_000, 1_100, -1), (3_000, 1_300, 1)]),
+        # A later bid must not hold back an ask that has already matured.
+        (50, 500, 1_300, 1_700, [(2_000, 1_300, -1), (3_000, 1_700, 1)]),
+        # Bid filled first, and an exact tie: bid before ask.
+        (50, 1_000, 1_700, 1_300, [(3_000, 1_300, 1), (3_000, 1_700, -1)]),
+        (50, 1_000, 1_500, 1_500, [(3_000, 1_500, 1), (3_000, 1_500, -1)]),
+    ],
+)
+def test_private_markouts_arrive_in_fill_order_and_on_time(
+    latency_ms: int,
+    feedback_ms: int,
+    ask_fill: int,
+    bid_fill: int,
+    expected: list[tuple[int, int, int]],
+) -> None:
+    quote_ts = np.arange(0, 6_000, 1_000, dtype=np.int64)
+    trades = sorted([(ask_fill, 1, 100.1), (bid_fill, -1, 100.0)])
+    tape = DayTape(
+        symbol="BTCUSDT",
+        date="2024-01-01",
+        source="unit_test",
+        tick_size=0.1,
+        quote_ts_ms=quote_ts,
+        bid_px=np.full(len(quote_ts), 100.0),
+        bid_qty=np.full(len(quote_ts), 10.0),
+        ask_px=np.full(len(quote_ts), 100.1),
+        ask_qty=np.full(len(quote_ts), 10.0),
+        trade_ts_ms=np.array([ts for ts, _, _ in trades], dtype=np.int64),
+        trade_px=np.array([px for _, _, px in trades]),
+        trade_qty=np.ones(len(trades)),
+        trade_side=np.array([side for _, side, _ in trades], dtype=np.int8),
+    )
+    recorder = _MarkoutRecorder()
+    cfg = ReplayConfig(
+        latency_ms=latency_ms, fill_model="optimistic", feedback_markout_ms=feedback_ms
+    )
+    run_replay(build_replay_index(tape, 1_000), recorder, cfg)
+    assert recorder.delivered == expected
+
+
+@pytest.mark.parametrize("feedback_ms", [500, 1_000, 1_700])
+def test_markout_delivery_matches_recorded_fills_at_every_step(feedback_ms: int) -> None:
+    """Rebuild each step's expected delivery from the fills, without a queue."""
+    index = build_replay_index(make_synthetic_tape(3_600, seed=9), 1_000)
+    recorder = _MarkoutRecorder()
+    cfg = ReplayConfig(fill_model="optimistic", feedback_markout_ms=feedback_ms)
+    result = run_replay(index, recorder, cfg)
+    booked = [(fill.ts_ms, fill.side) for fill in result.fills if fill.is_maker]
+    assert any(b[0] < a[0] for a, b in zip(booked, booked[1:])), "No ask filled first"
+    expected = []
+    for ts, side in sorted(booked, key=lambda fill: (fill[0], -fill[1])):
+        step = int(np.searchsorted(index.decision_ts, ts + feedback_ms, side="left"))
+        if step < len(index.decision_ts):
+            expected.append((int(index.decision_ts[step]), ts, side))
+    assert recorder.delivered == expected
+
+
 def test_latency_pickoff_queue_bounds_and_gtx_post_only() -> None:
     """Explicit deterministic unit checks for latency pick-off, queue & GTX."""
     # 5-second micro-tape with fixed BBO (100.0 / 100.1, qty=10.0)

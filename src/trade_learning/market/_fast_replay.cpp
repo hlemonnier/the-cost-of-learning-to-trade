@@ -671,6 +671,8 @@ ReplayOutput run_replay_core(
   RestingOrder active_bid;
   RestingOrder active_ask;
 
+  // Ordered by maturity and so by fill time. Exact timestamp ties keep booking
+  // order: bid before ask.
   std::deque<PendingMarkout> pending_mk;
   std::vector<MaturedMarkoutCpp> matured_buf;
   matured_buf.reserve(8);
@@ -745,8 +747,14 @@ ReplayOutput run_replay_core(
         depth_bps,
     });
     if (is_maker) {
-      pending_mk.push_back(PendingMarkout{
-          fill_ts + fb_mk_ms,
+      // The bid is checked first, so an ask booked later may have filled earlier.
+      const int64_t mature_ts = fill_ts + fb_mk_ms;
+      auto pos = pending_mk.end();
+      while (pos != pending_mk.begin() && (pos - 1)->mature_ts > mature_ts) {
+        --pos;
+      }
+      pending_mk.insert(pos, PendingMarkout{
+          mature_ts,
           fill_ts,
           side,
           depth_bps,
