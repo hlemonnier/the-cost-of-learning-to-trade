@@ -336,6 +336,44 @@ def test_builtin_strategies_parity_across_modes_latencies_fees_and_l2() -> None:
     _assert_results_parity(r_full, r_fast, check_fills=False)
 
 
+@pytest.mark.parametrize("seed", [21, 26])
+@pytest.mark.parametrize("feedback_ms", [500, 1_000])
+def test_private_markout_order_matches_fills_in_both_backends(
+    seed: int, feedback_ms: int
+) -> None:
+    """Parity alone cannot catch an ordering error that both backends share.
+
+    Rebuild M2's markout average from the recorded fills in time order. On these
+    tapes an ask fills before the bid of the same step close to the end of the
+    run, so the wrong order still shows in the final average.
+    """
+    train = build_replay_index(make_synthetic_tape(1_800, seed=1), 1_000)
+    cal = calibrate_on_training_days([train])
+    tape = make_synthetic_tape(600, seed=seed)
+    index = build_replay_index(tape, 1_000)
+    mid = 0.5 * (tape.bid_px + tape.ask_px)
+    cfg = ReplayConfig(fill_model="optimistic", feedback_markout_ms=feedback_ms)
+    beliefs = {}
+    for backend in ("python", "cpp"):
+        strategy = BayesianHMMCarteaJaimungalStrategy(
+            cal, use_private_feedback=True, record_beliefs=True
+        )
+        result = run_replay(index, strategy, cfg, backend=backend)
+        booked = [fill for fill in result.fills if fill.is_maker]
+        assert any(b.ts_ms < a.ts_ms for a, b in zip(booked, booked[1:]))
+        average = 0.0
+        for fill in sorted(booked, key=lambda f: (f.ts_ms, -f.side)):
+            matures = fill.ts_ms + feedback_ms
+            if matures > index.decision_ts[-1]:
+                continue
+            later = mid[np.searchsorted(tape.quote_ts_ms, matures, side="right") - 1]
+            markout = fill.side * 1e4 * (later - fill.mid_at_fill) / fill.mid_at_fill
+            average = 0.25 * float(np.clip(markout, -20.0, 20.0)) + 0.75 * average
+        assert strategy.filter.private_markout_ewma == pytest.approx(average, abs=1e-10), backend
+        beliefs[backend] = np.asarray(strategy.belief_history)
+    assert float(np.max(np.abs(beliefs["python"] - beliefs["cpp"]))) < PARITY_TOL
+
+
 def test_precomputed_quotes_cpp_parity() -> None:
     """replay_precomputed_quotes_cpp must match Python reference to <1e-12."""
     tape = _make_synthetic_l2_tape(600, seed=505)

@@ -591,7 +591,8 @@ def run_replay(
     active_bid: _RestingOrder | None = None
     active_ask: _RestingOrder | None = None
 
-    # Causal pending own-fill markout queue:
+    # Causal pending own-fill markout queue, ordered by maturity and so by fill
+    # time. Exact timestamp ties keep booking order: bid before ask.
     # (mature_ts_ms, fill_ts_ms, side, depth_bps, fill_mid, is_pickoff)
     pending_mk: deque[tuple[int, int, int, float, float, bool]] = deque()
     raw_fills: list[tuple[int, int, float, float, float, float, bool, bool, float]] = []
@@ -687,8 +688,13 @@ def run_replay(
             )
         )
         if is_maker:
-            pending_mk.append(
-                (fill_ts + fb_mk_ms, fill_ts, side, depth_bps, fill_mid, is_pickoff)
+            # The bid is checked first, so an ask booked later may have filled earlier.
+            mature_ts = fill_ts + fb_mk_ms
+            pos = len(pending_mk)
+            while pos > 0 and pending_mk[pos - 1][0] > mature_ts:
+                pos -= 1
+            pending_mk.insert(
+                pos, (mature_ts, fill_ts, side, depth_bps, fill_mid, is_pickoff)
             )
 
     for k in range(n_steps):
