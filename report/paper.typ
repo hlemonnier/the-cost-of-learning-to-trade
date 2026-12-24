@@ -152,7 +152,7 @@
     align: (left, right),
     text(size: 8.9pt, weight: "bold", fill: navy)[Hugo Lemonnier],
     text(size: 7.8pt, fill: muted)[
-      #alpha.n_total_asset_days Binance UM Days + #mkt.n_tardis_asset_days Tardis L2 Days · C++20 #cpp.l1_fast_speedup Replay · #front.n_cells\-Cell Frontier
+      #alpha.n_total_asset_days Binance UM Asset-Days · #alpha.n_holdout_days\-Day Holdout · C++20 Replay · #front.n_cells\-Cell Frontier
     ],
   )
   #v(3.5pt)
@@ -174,25 +174,25 @@
   #v(2pt)
   #set text(size: 8.55pt)
   #set par(leading: 0.47em, spacing: 0.44em)
-  A market maker's passive quotes simultaneously create inventory risk and generate execution feedback. This study determines when paying for execution information is economically optimal—from exact information-theoretic lower bounds and Chebyshev Bellman dynamic programming in hidden-regime markets, through a #bayes.n_regimes_total\-regime Bayes-adaptive phase boundary, to a C++20-accelerated walk-forward limit-order-book (LOB) backtest across 120 Binance USDT-M asset-days and 6 Tardis 5-level L2 snapshots. Five quantitative conclusions emerge:
+  A market maker's passive quotes simultaneously create inventory risk and generate execution feedback. This study determines when paying for execution information is economically optimal—from exact information-theoretic lower bounds and Chebyshev Bellman dynamic programming in hidden-regime markets, through a #bayes.n_regimes_total\-regime Bayes-adaptive phase boundary, to a walk-forward limit-order-book (LOB) backtest across #alpha.n_total_asset_days Binance USDT-M asset-days, with a holdout that no choice had touched. Five quantitative conclusions emerge:
 
   #enum(
     tight: true,
     spacing: 0.34em,
     [
-      *Symmetric adverse-selection models overstate active exploration by $approx$#core.flow_ratio.* Under symmetric flow ($rho_t in {-theta, +theta}$), anti-informed counterparties in $H = -1$ create an artificial windfall ($+7.5 times$ spread), inflating `active` $minus$ `noinfo` to #core.sym_002_diff at $(0.65, 0.002)$. Realistic *benign-vs-toxic* flow ($rho_t in {0, +theta}$) contracts this gap *#core.flow_ratio* (#core.sym_002_diff $->$ #core.bt_002_diff, and #core.sym_020_diff $->$ #core.bt_020_diff at $kappa = 0.02$). Lightweight `belief_ucb` recovers *#core.ucb_pct_65–#core.ucb_pct_35* of active DP's gain without solving a POMDP.
+      *Symmetric adverse-selection models overstate active exploration by 5 to 6$times$.* Under symmetric flow ($rho_t in {-theta, +theta}$), anti-informed counterparties in $H = -1$ create an artificial windfall ($+7.5 times$ spread), inflating `active` $minus$ `noinfo` to #core.sym_002_diff at $(0.65, 0.002)$. Realistic *benign-vs-toxic* flow ($rho_t in {0, +theta}$) contracts this gap *#core.flow_ratio* in simulation (#core.sym_002_diff $->$ #core.bt_002_diff) and #core.flow_ratio_exact in exact values, and removes it at $kappa = 0.02$. Lightweight `belief_ucb` recovers *#core.ucb_pct_65–#core.ucb_pct_35* of active DP's gain under symmetric flow at $kappa = 0.002$, but does worse than not exploring in *#core.n_ucb_worse of #core.n_exact* settings.
     ],
     [
-      *Switching-regime bounds, #core.solver_speedup faster solvers, and stress-resilient filtering.* A Mrs. Gerber + mutual-information fixed-point lower bound for the reset switching model equals *#core.tight_min–#core.tight_max* of that model's DP partial-information regret at $theta in {$#core.bounds_theta$}$. Chebyshev-Lobatto belief grids with scalar `noinfo` cut solver runtime *#core.solver_speedup* (#core.solver_ref_time $->$ #core.solver_cheb_time) and RAM *#core.solver_mem_ratio* (#core.solver_ref_ram $->$ #core.solver_cheb_ram) with lower error (#core.solver_cheb_err vs #core.solver_u641_err). Posterior tempering boosts `fixed_duration` stress objective by *#core.stress_gain_lo to #core.stress_gain_hi*.
+      *Switching-regime bounds, #core.solver_speedup faster solvers, and stress-resilient filtering.* A Mrs. Gerber + mutual-information fixed-point lower bound for the reset switching model equals *#core.tight_min–#core.tight_max* of that model's DP partial-information regret at $theta in {$#core.bounds_theta$}$. Chebyshev-Lobatto belief grids with scalar `noinfo` cut solver runtime *#core.solver_speedup* (#core.solver_ref_time $->$ #core.solver_cheb_time) and RAM *#core.solver_mem_ratio* (#core.solver_ref_ram $->$ #core.solver_cheb_ram) with lower error (#core.solver_cheb_err vs #core.solver_u641_err). A uniform $kappa$-prior adds *#core.stress_gain_lo to #core.stress_gain_hi* to the objective under `fixed_duration` stress and costs about 0.3 when the model is right.
     ],
     [
-      *Bayes-adaptive control exhibits a sharp two-condition phase boundary.* Compact `int8` policies (*#bayes.ratio_bayes–#bayes.ratio_nf smaller* than dense `float64` Q-tables) and Rao-Blackwellized evaluation (*#bayes.mc_vr_bw–#bayes.mc_vr_kb variance reduction*) reconcile the baseline at *#bayes.ba_minus_wq* exact DP (*#bayes.hedge_share* hedging, *#bayes.active_share* active learning). Across #bayes.n_regimes_total regimes, Bayes-adaptive planning beats Q-MDP materially only under both an *observability conflict* and *sufficient horizon*—reaching *#bayes.peak_sym_ba_wq* (*#bayes.peak_sym_pct* uncertainty cost recovered) and *#bayes.bt_t30_ba_wq*–*#bayes.bt_t60_ba_wq* (*#bayes.bt_t30_pct* recovered) under benign-toxic toxicity uncertainty.
+      *Bayes-adaptive control exhibits a sharp two-condition phase boundary.* Compact `int8` policies (*#bayes.ratio_bayes–#bayes.ratio_nf smaller* than dense `float64` Q-tables) and Rao-Blackwellized evaluation (*#bayes.mc_vr_bw–#bayes.mc_vr_kb variance reduction*) reconcile the baseline at *#bayes.ba_minus_wq* exact DP (*#bayes.hedge_share* hedging, *#bayes.active_share* active learning). Across #bayes.n_regimes_total regimes, Bayes-adaptive planning beats Q-MDP materially only under both an *observability conflict* and *sufficient horizon*—reaching *#bayes.peak_sym_ba_wq* (*#bayes.peak_sym_pct* uncertainty cost recovered) and *#bayes.bt_t30_ba_wq*–*#bayes.bt_t60_ba_wq* (*#bayes.bt_t30_pct* recovered) under benign-toxic toxicity uncertainty. Simulation confirms the second case and puts the first at #bayes.sim.kappa_theta75_k10_T30.mean.
     ],
     [
-      *On transparent CLOBs, filtering public order flow beats the adaptive desk baseline.* Across the #mkt.n_oos_asset_days\-asset-day crash study (#mkt.oos_span) at #mkt.latency_ms ms and conservative back-of-queue, 3-state HMM Cartea–Jaimungal (`M1`) beats adaptive EWMA-CJ (`B3`) on *#mkt.n_oos_days/#mkt.n_oos_days days*, cutting daily SE *#mkt.se_ratio* and max drawdown *#mkt.dd_cut_pct*, and cuts frozen Q1-2024 Tardis L2 bleed *#mkt.tardis_m1_b3* vs `B3` and *#mkt.tardis_m1_b1* vs `B1`. Private fill updates (`M2` $minus$ `M1`) yield #mkt.m2_m1_diff #mkt.m2_m1_ci bps/day overall (#mkt.m2_m1_edge bps/not edge; #mkt.sol_m2_m1 bps/day on thinner `SOLUSDT`).
+      *Filtering public order flow loses less than the adaptive baseline because it trades less.* Across the #mkt.n_oos_asset_days\-asset-day crash study (#mkt.oos_span) at #mkt.latency_ms ms and from the back of the queue, the 3-state HMM quoter `M1` makes *#mkt.m1_mean bps/day* against #mkt.b3_mean for adaptive EWMA-CJ (`B3`). It does better on #mkt.n_oos_days/#mkt.n_oos_days days ($p = #mkt.m1_b3_p$), with no better edge per traded dollar (#mkt.m1_cons_edge vs #mkt.b3_cons_edge bps/not). Private fill updates (`M2` $minus$ `M1`) add #mkt.m2_m1_diff #mkt.m2_m1_ci bps/day over the week and #alpha.m2_m1_cons_diff over 32 days, of which #alpha.m2_m1_cons_turnover comes from lower turnover.
     ],
     [
-      *Causal cross-asset lead-lag, asymmetric toxic pull-back, and a #cpp.l1_fast_speedup C++20 engine map the exact breakeven frontier.* A zero-dependency C++20 replay kernel matches pure Python bit-for-bit (max diff #cpp.max_diff) at *#cpp.l1_speedup–#cpp.l1_fast_speedup* (L1) and *#cpp.l2_speedup–#cpp.l2_fast_speedup* (L2) speedup (#cpp.m1_ev_s ev/s), running a *#alpha.n_total_asset_days\-asset-day* contiguous walk-forward (#alpha.n_oos_days strict OOS days across Crash, Trend/Squeeze, and Calm) plus a *#front.n_cells\-cell breakeven frontier* in #alpha.elapsed_s. Causal `BTC` $->$ `ETH/SOL` lead-lag + Hawkes alpha (`M3`) and asymmetric one-sided toxic pull-back (`M4`) deliver 5s OOS IC of #alpha.btc_ic (BTC), #alpha.eth_ic (ETH; pure lead-lag #alpha.eth_ll_ic), and #alpha.sol_ic (SOL), beating `B3` on *#alpha.m4_b3_win OOS days (100%)* conservatively (`M4` $minus$ `B3` $= #alpha.m4_b3_diff$ bps/d, $t = #alpha.m4_b3_t$, Max DD #sym.minus#alpha.m4_dd_cut). Bracketing real queue priority between worst-case back-of-queue (`M4` narrows to #front.m4_cons_best_edge bps/not at 0 ms, $-1.0$ bps; $approx$#front.queue_tax bps/not queue tax) and idealized front-of-queue (`M4` reaches *#alpha.m4_opt_edge bps/not / #alpha.m4_opt_mean bps/d* at 50 ms, 0 bps across all three regimes) isolates the exact bridge to positive edge.
+      *Queue position decides the sign of real-market PnL.* Without a rebate, every strategy loses money from the back of the queue. From the front, the alpha strategy `M4` still ends at #alpha.m4_opt_mean bps/day over #alpha.n_oos_days OOS days. The new `M5` quotes the touch only when the fill itself is predicted to pay. It earns *#alpha.m5_opt_mean bps/day* on those days and *#alpha.hold_m5_mean* #alpha.hold_m5_ci on #alpha.n_holdout_days later days that no choice had touched, where `M4` makes #alpha.hold_m4_mean. That gain is #alpha.hold_m5_edge bps per traded dollar, almost all of it on `BTCUSDT`, and it disappears from the back of the queue (#alpha.hold_m5_cons bps/day) or with a maker fee above #alpha.hold_m5_fee bps.
     ],
   )
 ]
@@ -206,7 +206,7 @@ In a hidden-regime market with execution-return coupling $rho_t$ (formally speci
 
 Measuring genuine Value of Information (VOI) requires separating two structural artifacts of standard synthetic benchmarks (`results/core_benchmarks.json`):
 
-1. *Symmetric anti-informed flow vs. realistic benign-vs-toxic flow.* Under symmetric coupling $rho_t in {-theta, +theta}$, the $H_t = -1$ state reverses adverse selection into *favorable* selection ($+sigma theta phi(a_k)$ per fill—at $theta = 0.65$, $7.5 times$ net spread). Any non-exploring baseline (`noinfo`) that temporarily abstains suffers an artificial windfall opportunity cost. Replacing symmetric coupling with realistic *benign-vs-toxic* flow $rho_t in {0, +theta}$—where benign counterparties are uninformed rather than systematically wrong—contracts the paired `active` $minus$ `noinfo` advantage by *#core.flow_ratio* at $(0.65, 0.002)$ and drives it to *zero* at $(0.65, 0.020)$ (Table 1).
+1. *Symmetric anti-informed flow vs. realistic benign-vs-toxic flow.* Under symmetric coupling $rho_t in {-theta, +theta}$, the $H_t = -1$ state reverses adverse selection into *favorable* selection ($+sigma theta phi(a_k)$ per fill—at $theta = 0.65$, $7.5 times$ net spread). Any non-exploring baseline (`noinfo`) that temporarily abstains suffers an artificial windfall opportunity cost. Replacing symmetric coupling with realistic *benign-vs-toxic* flow $rho_t in {0, +theta}$—where benign counterparties are uninformed rather than systematically wrong—contracts the paired `active` $minus$ `noinfo` advantage by *#core.flow_ratio* at $(0.65, 0.002)$ and drives it to *zero* at $(0.65, 0.020)$ (Table 1). The first ratio comes from 400 episodes; exact values give #core.flow_ratio_exact.
 
 #qtable(
   caption: [Table 1: Symmetric ($plus.minus theta$) vs. Benign–Toxic ($0, +theta$) Flow Ablation ($T = 300, Q_max = 5, N = 400$ Rao-Blackwellized episodes).],
@@ -219,7 +219,7 @@ Measuring genuine Value of Information (VOI) requires separating two structural 
   )),
 )
 
-2. *Lightweight exploration heuristics vs. full POMDP DP.* Benchmarking an active POMDP solely against zero-exploration `noinfo` omits inexpensive exploration rules layered directly onto the #core.solver_noinfo_time scalar `noinfo` value table (`src/trade_learning/policies.py`). Across 400 Rao-Blackwellized paired episodes (Table 2), `belief_ucb` ($c = 0.5$), one-step lookahead `voi1`, and `periodic_probe` ($g = 12$) recover the majority of active DP's gain at negligible compute. Full active DP extracts an incremental #core.active_minus_ucb_65 at $(0.65, 0.002)$ by timing probes at favorable public signal $x$ and low $|q|$, whereas `belief_ucb` is nearly indistinguishable from active DP at $(0.35, 0.002)$ (*#core.ucb_pct_35* captured).
+2. *Lightweight exploration heuristics vs. full POMDP DP.* Benchmarking an active POMDP solely against zero-exploration `noinfo` omits inexpensive exploration rules layered directly onto the #core.solver_noinfo_time scalar `noinfo` value table (`src/trade_learning/policies.py`). Across 400 Rao-Blackwellized paired episodes (Table 2), `belief_ucb` ($c = 0.5$), one-step lookahead `voi1`, and `periodic_probe` ($g = 12$) recover the majority of active DP's gain at negligible compute. Full active DP extracts an incremental #core.active_minus_ucb_65 at $(0.65, 0.002)$ by timing probes at favorable public signal $x$ and low $|q|$, whereas `belief_ucb` is nearly indistinguishable from active DP at $(0.35, 0.002)$ (*#core.ucb_pct_35* captured). Both cases have symmetric flow and rare regime switches.
 
 #qtable(
   caption: [Table 2: Exploration Heuristics vs. Active POMDP DP ($T = 300, Q_max = 5, N = 400$ Rao-Blackwellized paired episodes).],
@@ -234,6 +234,19 @@ Measuring genuine Value of Information (VOI) requires separating two structural 
   rows: core.exploration_rows.map(r => (
     hl: r.highlight,
     cells: (r.policy, r.mean_65, r.diff_65, r.ci_65, strong(r.pct_65), r.mean_35, r.diff_35, strong(r.pct_35)),
+  )),
+)
+
+*These gains do not extend to other settings.* `verification/exploration_map.py` values each rule exactly on #core.n_exact settings: three $theta$, three $kappa$ and both flow modes. `belief_ucb` does worse than not exploring in #core.n_ucb_worse of them, including every setting at $kappa = 0.10$ or $theta = 0.15$. In the other six, `voi1` is ahead in two and behind in four, but it never costs more than a few hundredths anywhere (worst case #core.voi_worst), so it is the safer default (Table 3).
+
+#qtable(
+  caption: [Table 3: Exact Gain over `noinfo` by Flow Mode and Regime ($T = 300, Q_max = 5$, $theta >= 0.35$; shaded rows: `belief_ucb` loses to not exploring).],
+  columns: (1.4fr, auto, auto, auto, auto),
+  align: (left, left, right, right, right),
+  header: ([Flow Coupling Mode], [Regime $(theta, kappa)$], [`active`], [`belief_ucb`], [`voi1`]),
+  rows: core.exact_rows.map(r => (
+    hl: r.highlight,
+    cells: (r.flow, r.regime, r.active, r.ucb, r.voi),
   )),
 )
 
@@ -256,14 +269,14 @@ Consequently, neither public returns alone nor fills alone identify the current 
 
 $ V_m (q, x, b) = max_(a in cal(A)(q)) { overline(r)(q, x, b, a) + integral_(-infinity)^infinity phi(z) sum_f overline(ell)_b (z, f) sum_(x') K_(x x') V_(m-1) (q', x', Psi(B)) dif z }, quad V_0 (q, x, b) = -(h + c_T)|q|. $
 
-By convexity of $V_m (q, x, dot)$ in $b$ and Jensen's inequality conditioned on $F = f$, active planning weakly dominates the no-information-value recursion $tilde(V)_m$ (which replaces $Psi(B)$ by $Psi(b)$ in continuation while retaining identical economics and online filtering at runtime). Full proofs appear in `docs/mathematical_appendix.md`.
+By convexity of $V_m (q, x, dot)$ in $b$ and Jensen's inequality conditioned on $F = f$, under symmetric flow active planning weakly dominates the no-information-value recursion $tilde(V)_m$ (which replaces $Psi(B)$ by $Psi(b)$ in continuation while retaining identical economics and online filtering at runtime). Full proofs appear in `docs/mathematical_appendix.md`.
 
 == Solver Efficiency: Chebyshev-Lobatto Grids, Turnpike Compression & Scalar `noinfo`
 
-Uniform belief grids under-resolve the boundary layers near $[kappa, 1 - kappa]$ where convex value curvature concentrates, forcing an expensive `B=1281` override (#core.solver_ref_ram, #core.solver_ref_time) at $(0.65, 0.002)$. Switching to a *Chebyshev-Lobatto* belief grid (`src/trade_learning/control.py`), evaluating conditional fill likelihoods in log-space via `log_ndtr`, adding stationary turnpike horizon compression, and evaluating `noinfo` via exact scalar `both_fill_probability` delivers a *#core.solver_speedup speedup* and *#core.solver_mem_ratio memory reduction* with *lower error* than Uniform `B=641` (Table 3).
+Uniform belief grids under-resolve the boundary layers near $[kappa, 1 - kappa]$ where convex value curvature concentrates, forcing an expensive `B=1281` override (#core.solver_ref_ram, #core.solver_ref_time) at $(0.65, 0.002)$. Switching to a *Chebyshev-Lobatto* belief grid (`src/trade_learning/control.py`), evaluating conditional fill likelihoods in log-space via `log_ndtr`, adding stationary turnpike horizon compression, and evaluating `noinfo` via exact scalar `both_fill_probability` delivers a *#core.solver_speedup speedup* and *#core.solver_mem_ratio memory reduction* with *lower error* than Uniform `B=641` (Table 4).
 
 #qtable(
-  caption: [Table 3: Bellman Solver Efficiency Benchmark ($theta = 0.65, kappa = 0.002, T = 300, Q_max = 5$).],
+  caption: [Table 4: Bellman Solver Efficiency Benchmark ($theta = 0.65, kappa = 0.002, T = 300, Q_max = 5$).],
   columns: (1.7fr, auto, auto, auto, auto, auto),
   align: (left, right, right, right, right, right),
   header: ([Solver Configuration], [Solve Time], [Table RAM], [Nonzeros], [Initial $V_300$], [Error vs Ref]),
@@ -282,10 +295,10 @@ Extending the stationary one-step reset bound (`0.4846` expected regret at $delt
 
 $ R_T >= max(R_T^"track", min_(overline(I) in [0, C_max]) max(eta T overline(I), gamma T h_2^(-1)(u^*(kappa, overline(I))))). $
 
-At $theta in {$#core.bounds_theta$}$ (Table 4), this closed-form bound equals *#core.tight_min–#core.tight_max* of the DP partial-information regret of the reset switching model at $X = 0$, for which it is proven. It is not a bound on the regret of the full model with signal and inventory dynamics (`docs/mathematical_appendix.md` §4).
+At $theta in {$#core.bounds_theta$}$ (Table 5), this closed-form bound equals *#core.tight_min–#core.tight_max* of the DP partial-information regret of the reset switching model at $X = 0$, for which it is proven. It is not a bound on the regret of the full model with signal and inventory dynamics (`docs/mathematical_appendix.md` §4).
 
 #qtable(
-  caption: [Table 4: Non-Asymptotic Switching-Regime Regret Lower Bound vs. Reset-Model DP Regret ($T = 300$).],
+  caption: [Table 5: Non-Asymptotic Switching-Regime Regret Lower Bound vs. Reset-Model DP Regret ($T = 300$).],
   columns: (auto, auto, 1fr, 1fr, 1fr, 1fr, auto),
   align: (right, right, right, right, right, right, right),
   header: ([$theta$], [$kappa$], [Tracking LB], [Trade-off LB], [Combined LB], [Reset-Model DP], [Tightness]),
@@ -297,12 +310,12 @@ At $theta in {$#core.bounds_theta$}$ (Table 4), this closed-form bound equals *#
 
 == Variance Reduction & Stress-Resilient Adaptive Filtering
 
-*Rao-Blackwellized evaluation & variance-floored CIs (`environment.py`, `statistics.py`).* Replacing realized step rewards with exact conditional expectations $EE[r_t | q_t, x_t, H_t, a_t]$ removes $cal(F)_t$-adapted return martingale noise $(q_t + Delta q_t^"mkt") sigma Z_t$ without bias, cutting paired `active` $minus$ `noinfo` variance *#core.vr_factor* (*#core.vr_se_factor SE reduction*: #core.vr_raw_se $->$ #core.vr_rb_se at $T = 30, Q_max = 4, N = 2000$, vs #core.vr_cv_factor for control variates). Flooring clustered pilot variance at $max(S^2, W) \/ M$ prevents small-sample SE understatement when pilot posteriors concentrate.
+*Rao-Blackwellized evaluation & variance-floored CIs (`environment.py`, `statistics.py`).* Replacing realized step rewards with exact conditional expectations $EE[r_t | q_t, x_t, H_t, a_t]$ removes $cal(F)_t$-adapted return martingale noise $(q_t + Delta q_t^"mkt") sigma Z_t$ without bias, cutting paired `active` $minus$ `noinfo` variance *#core.vr_factor* (*#core.vr_se_factor SE reduction*: #core.vr_raw_se $->$ #core.vr_rb_se at $T = 30, Q_max = 4, N = 2000$, vs #core.vr_cv_factor in variance and #core.vr_cv_se_factor in SE for control variates). Flooring clustered pilot variance at $max(S^2, W) \/ M$ prevents small-sample SE understatement when pilot posteriors concentrate.
 
-*Tempering collapsed pilot posteriors under misspecification (`filtering.py`, `policies.py`).* A 30,000-tick uniform pilot drives log-weights on non-true support points to $-1,531$ through $-3,710$ nats, paralyzing within-episode adaptation when switching accelerates under `fixed_duration` (deterministic 50-period spells). Tempering the pilot prior via a 5% uniform floor (`floor_0.05`) or preserving pilot $theta$-information with a uniform $kappa$-prior (`uniform_kappa`) unlocks #core.stress_gain_lo to #core.stress_gain_hi stress recovery while preserving nominal performance (Table 5). Under `state_dependence` at $(0.65, 0.02)$, the sign-weighted public residual separates signal-conditioned toxicity (#core.sd_res_pos at $x = +1$ vs #core.sd_res_neg at $x = -1$), driving the online slope estimator to $hat(gamma) = #core.sd_gamma_hat$ (vs #core.sd_nom_gamma_hat nominally).
+*Tempering collapsed pilot posteriors under misspecification (`filtering.py`, `policies.py`).* A 30,000-tick uniform pilot drives log-weights on non-true support points to $-1,531$ through $-3,710$ nats, paralyzing within-episode adaptation when switching accelerates under `fixed_duration` (deterministic 50-period spells). Tempering the pilot prior via a 5% uniform floor (`floor_0.05`) or preserving pilot $theta$-information with a uniform $kappa$-prior (`uniform_kappa`) restores adaptation (Table 6). The uniform $kappa$-prior recovers more (#core.stress_gain_lo to #core.stress_gain_hi), but it costs #core.uk_cost_lo to #core.uk_cost_hi when the model is right. The 5% floor recovers less and costs nothing measurable. Under `state_dependence` at $(0.65, 0.02)$, the sign-weighted public residual separates signal-conditioned toxicity (#core.sd_res_pos at $x = +1$ vs #core.sd_res_neg at $x = -1$), driving the online slope estimator to $hat(gamma) = #core.sd_gamma_hat$ (vs #core.sd_nom_gamma_hat nominally).
 
 #qtable(
-  caption: [Table 5: Stress-Resilient Posterior Tempering under `fixed_duration` Misspecification and Nominal Regimes ($N = 400$, RB).],
+  caption: [Table 6: Stress-Resilient Posterior Tempering under `fixed_duration` Misspecification and Nominal Regimes ($N = 400$, RB).],
   columns: (1.55fr, auto, auto, auto, auto, auto, auto),
   align: (left, right, right, right, right, right, right),
   font-size: 7.5pt,
@@ -337,10 +350,10 @@ Exact `BA` $minus$ `WQ` is *#bayes.ba_minus_wq* (recovering *#bayes.pct_recov* o
 
 == #bayes.n_regimes_total\-Regime Phase Boundary: When Does Joint-Belief Control Pay Off?
 
-Sweeping #bayes.n_regimes_total regimes across horizon, switching-amplitude, uncertain-$theta$, and `benign_toxic` slices (`results/bayes_adaptive/phase_boundary.csv`, `13×25×25 GH19`) establishes two *necessary conditions* for Bayes-adaptive planning to materially outperform Q-MDP: (i) an *action-dependent observability conflict* across candidate models, and (ii) sufficient *learning-to-exploitation horizon* (Table 6).
+Sweeping #bayes.n_regimes_total regimes across horizon, switching-amplitude, uncertain-$theta$, and `benign_toxic` slices (`results/bayes_adaptive/phase_boundary.csv`, `13×25×25 GH19`) establishes two *necessary conditions* for Bayes-adaptive planning to materially outperform Q-MDP: (i) an *action-dependent observability conflict* across candidate models, and (ii) sufficient *learning-to-exploitation horizon* (Table 7).
 
 #qtable(
-  caption: [Table 6: Representative Regimes from the 20-Regime Bayes-Adaptive Phase Boundary (`13×25×25 GH19`).],
+  caption: [Table 7: Representative Regimes from the 20-Regime Bayes-Adaptive Phase Boundary (`13×25×25 GH19`).],
   columns: (1.42fr, auto, 1.32fr, auto, auto, auto, auto, auto, auto, auto),
   align: (left, center, left, right, right, right, right, right, right, right),
   font-size: 7.1pt,
@@ -354,27 +367,32 @@ Sweeping #bayes.n_regimes_total regimes across horizon, switching-amplitude, unc
   )),
 )
 
-Where weak $theta$ or fast switching keeps both candidate models quoting (`kappa_theta15_T30`, `bt_baseline_T30`, `bt_high_theta_T30`), Q-MDP lies within *0.01%–0.4%* of the Bayes-adaptive optimum, validating fast posterior-weighted control in practice. Conversely, under high-$theta$ persistence or realistic `benign_toxic` toxicity uncertainty (`(0.05, 0.002)` vs `(0.75, 0.002)`), Bayes-adaptive control recovers *30%–40%* of total parameter-uncertainty cost (#bayes.bt_t30_ba_wq to #bayes.peak_sym_ba_wq, 8–16$times$ the baseline).
+Where weak $theta$ or fast switching keeps both candidate models quoting (`kappa_theta15_T30`, `bt_baseline_T30`, `bt_high_theta_T30`), Q-MDP lies within *0.07%* of the Bayes-adaptive optimum, so fast posterior-weighted control is enough there. Conversely, under high-$theta$ persistence or realistic `benign_toxic` toxicity uncertainty (`(0.05, 0.002)` vs `(0.75, 0.002)`), Bayes-adaptive control recovers *30%–40%* of total parameter-uncertainty cost (#bayes.bt_t30_ba_wq to #bayes.peak_t60_ba_wq, 8–16$times$ the baseline).
+
+*Independent simulation.* `verification/check_phase_boundary.py` plays both policies on #bayes.sim_n paired trajectories per regime (`phase_boundary_monte_carlo.json`). For `bt_uncertain_theta_T30` it gives #bayes.sim.bt_uncertain_theta_T30.mean #bayes.sim.bt_uncertain_theta_T30.ci, in line with the solver. The two symmetric cases keep their sign, but the coarse grid misses their size by about a quarter: #bayes.sim.kappa_theta75_k10_T30.mean #bayes.sim.kappa_theta75_k10_T30.ci against #bayes.sim.kappa_theta75_k10_T30.dp for `kappa_theta75_k10_T30`, and #bayes.sim.kappa_theta75_k25_T60.mean #bayes.sim.kappa_theta75_k25_T60.ci against #bayes.sim.kappa_theta75_k25_T60.dp for `kappa_theta75_k25_T60`. Differences of $10^(-4)$, such as `kappa_theta15_T30`, are below grid error.
 
 // ============================================================================
 // SECTION 4
 // ============================================================================
-= Real-Market Microstructure Study (Binance Vision L1 + Tardis L2)
+= Real-Market Microstructure Study (Binance Vision L1)
 
-== Data Provenance, Chronological Split & Conservative LOB Replay
+== Data Provenance, Chronological Split & LOB Replay
 
 To evaluate regime filtering and private-vs-public execution feedback under real order-book physics, `src/trade_learning/market/` implements a strictly causal, SHA-256-verified event-driven LOB replay across `BTCUSDT`, `ETHUSDT`, and `SOLUSDT` USDT-M perpetual futures:
 
-- *Baseline flash-crash study (`data.binance.vision`, #mkt.n_binance_asset_days asset-days, `.CHECKSUM` SHA-256 verified):* `bookTicker` + `aggTrades` spanning *Train* (#mkt.train_span: calibrating fill intensity $lambda(delta) = A e^(-kappa delta)$, microprice/OFI alpha, depth-conditioned markouts, and a 3-state Bayesian HMM), *Validation* (#mkt.val_span: selecting a single shared risk aversion $gamma = #mkt.gamma$ on neutral baseline `B3`), and *Strict OOS* (#mkt.oos_span: *#mkt.n_oos_asset_days asset-days / 1.81M 1s steps* covering the Aug 17–18 \$1B liquidation crash).
-- *Out-of-regime L2 queue validation (Tardis 5-level `book_snapshot_5` + `trades`, #mkt.n_tardis_asset_days asset-days):* #mkt.tardis_span across all #mkt.n_symbols assets (median feed latency `4.1 ms`), running the frozen Aug-2023 calibrations completely untouched.
-- *Execution physics & exact reconciliation (`replay.py`):* 1s decision cadence, explicit quote/cancel latency $tau_"lat" = #mkt.latency_ms$ ms (exposing resting quotes to toxic pick-off on $(t_k, t_k + tau_"lat"]$), post-only GTX crossing rejection, conservative back-of-L1/L2 queue depletion vs. optimistic touch-priority upper bound, exchange tick-size rounding, #mkt.order_notional clips, $|q| <= #mkt.max_clips$ clips, and exact pathwise bps waterfall reconciliation (`Net PnL = Spread Capture + 5s Markout + Residual Inventory Drift − Fees − Liquidation`; max error *#mkt.max_recon_err bps/day*).
+- *Flash-crash study (`data.binance.vision`, #mkt.n_binance_asset_days asset-days, `.CHECKSUM` SHA-256 verified):* `bookTicker` + `aggTrades` spanning *Train* (#mkt.train_span: calibrating fill intensity $lambda(delta) = A e^(-kappa delta)$, microprice/OFI alpha, depth-conditioned markouts, a 3-state Bayesian HMM, and `M2`'s private likelihood), *Validation* (#mkt.val_span: selecting a single shared risk aversion $gamma = #mkt.gamma$ on neutral baseline `B3`), and *Strict OOS* (#mkt.oos_span: *#mkt.n_oos_asset_days asset-days / 1.81M 1s steps* covering the Aug 17–18 liquidation crash).
+- *Execution model (`replay.py`):* 1s decision cadence, explicit quote/cancel latency $tau_"lat" = #mkt.latency_ms$ ms (exposing resting quotes to toxic pick-off on $(t_k, t_k + tau_"lat"]$), post-only GTX crossing rejection, exchange tick-size rounding, #mkt.order_notional clips, and $|q| <= #mkt.max_clips$ clips.
+- *Two queue bounds:* `conservative` joins at the back of the displayed queue, and `optimistic` fills from the front. In both, a print fills at most its own size, so orders fill in parts. When the opposite quote moves through the order's price, the remainder fills. When it only reaches that price, the remainder fills in `conservative` alone.
+- *Accounting:* exact pathwise bps waterfall (`Net PnL = Spread Capture + 5s Markout + Residual Inventory Drift − Fees − Liquidation`; max error *#mkt.max_recon_err bps/day*).
+
+*What the replay leaves out.* The loader keeps every best-price change plus the last quote of each 100 ms, so size changes in between are lost. Fills from a crossing quote ignore displayed size, and the strategies' own orders do not move the market. The results therefore apply to orders that are small next to the book.
 
 == Empirical Confirmation of Asymmetric Toxicity ($[0, theta_"toxic"]$)
 
-Train-window calibration directly refutes symmetric $plus.minus theta$ adverse selection: real order flow transitions across persistent *Benign*, *Active*, and *Toxic-Sweep* regimes whose conditional adverse selection is strictly nonnegative and jumps *#mkt.as_ratio_min to #mkt.as_ratio_max* between calm and toxic states (Table 7, Figure 1).
+Train-window calibration contradicts symmetric $plus.minus theta$ adverse selection: real order flow transitions across persistent *Benign*, *Active*, and *Toxic-Sweep* regimes whose mean adverse selection is never negative and jumps *#mkt.as_ratio_min to #mkt.as_ratio_max* between calm and toxic states (Table 8, Figure 1).
 
 #qtable(
-  caption: [Table 7: Train-Window Market Microstructure Calibration and 3-State HMM Asymmetric Toxicity (#mkt.train_span).],
+  caption: [Table 8: Train-Window Market Microstructure Calibration and 3-State HMM Asymmetric Toxicity (#mkt.train_span).],
   columns: (auto, auto, auto, auto, auto, 1.35fr, auto),
   align: (left, right, right, right, right, center, right),
   header: (
@@ -389,16 +407,16 @@ Train-window calibration directly refutes symmetric $plus.minus theta$ adverse s
 
 #qfig(
   "/results/market/figures/fig1_markout_asymmetry.png",
-  [*Figure 1:* OOS realized post-fill markout decay across horizons 0.1s–60s under conservative 50 ms fills (left) and train-calibrated 3-state HMM adverse-selection intensity (right). Realized adverse selection is strictly nonnegative and jumps #mkt.as_ratio_min–#mkt.as_ratio_max in toxic sweeps, confirming benign-vs-toxic asymmetry rather than symmetric $plus.minus theta$ flow.],
+  [*Figure 1:* OOS realized post-fill markout decay across horizons 0.1s–60s under back-of-queue 50 ms fills (left) and train-calibrated 3-state HMM adverse-selection intensity (right). Mean adverse selection is never negative and jumps #mkt.as_ratio_min–#mkt.as_ratio_max in toxic sweeps, confirming benign-vs-toxic asymmetry rather than symmetric $plus.minus theta$ flow.],
   width: 96%,
 )
 
 == Walk-Forward OOS Performance & Paired Statistical Contrasts
 
-Table 8 reports equal-weight 3-asset portfolio performance across the #mkt.n_oos_days strict chronological OOS calendar days (#mkt.oos_span) under conservative back-of-queue fills, #mkt.latency_ms ms latency, #mkt.maker_fee_bps bps maker fee, and #mkt.taker_fee_bps bps taker fee; Table 9 reports paired Newey–West HAC statistical contrasts.
+Table 9 reports equal-weight 3-asset portfolio performance across the #mkt.n_oos_days strict chronological OOS calendar days (#mkt.oos_span) under conservative back-of-queue fills, #mkt.latency_ms ms latency, #mkt.maker_fee_bps bps maker fee, and #mkt.taker_fee_bps bps taker fee; Table 10 reports paired Newey–West HAC statistical contrasts.
 
 #qtable(
-  caption: [Table 8: Strict Walk-Forward OOS Portfolio Performance (3-Asset Equal-Weight, #mkt.oos_span, #mkt.latency_ms ms, Conservative Queue).],
+  caption: [Table 9: Strict Walk-Forward OOS Portfolio Performance (3-Asset Equal-Weight, #mkt.oos_span, #mkt.latency_ms ms, Conservative Queue).],
   columns: (1.42fr, auto, auto, auto, auto, 1.25fr, auto, auto, auto),
   align: (left, right, right, right, right, center, right, right, right),
   font-size: 7.3pt,
@@ -419,7 +437,7 @@ Table 8 reports equal-weight 3-asset portfolio performance across the #mkt.n_oos
 )
 
 #qtable(
-  caption: [Table 9: Paired Newey–West HAC Portfolio OOS Contrasts (#mkt.n_oos_days Calendar Days, Conservative Back-of-Queue).],
+  caption: [Table 10: Paired Newey–West HAC Portfolio OOS Contrasts (#mkt.n_oos_days Calendar Days, Conservative Back-of-Queue).],
   columns: (1.9fr, auto, auto, 1.18fr, auto, auto, auto),
   align: (left, right, right, right, right, right, right),
   font-size: 7.5pt,
@@ -430,7 +448,7 @@ Table 8 reports equal-weight 3-asset portfolio performance across the #mkt.n_oos
   )),
 )
 
-*Note on the negative-mean Sharpe paradox.* Under conservative back-of-queue fills at 0 bps maker fee (where unsubsidized passive quoting faces an $approx$1.1 bps/notional queue adverse-selection tax), daily means are negative across all strategies. Because `M1` reduces daily PnL standard deviation *#mkt.std_ratio* (#mkt.b3_std $->$ #mkt.m1_std bps/day) while cutting daily bleed *2.5$times$* (#mkt.b3_mean $->$ #mkt.m1_mean), raw annualized Sharpe $(mu \/ sigma) sqrt(365)$ becomes algebraically *more* negative—a well-known ratio artifact when $mu < 0$. Strategy dominance is properly assessed by paired daily PnL differences (*#mkt.n_oos_days/#mkt.n_oos_days days won*), drawdown reduction (*#sym.minus#mkt.dd_cut_pct*), and HAC SE reduction (*#mkt.se_ratio*), all decisively favoring `M1`.
+*How to read these losses.* Every strategy loses about 1 bp per traded dollar, so the daily ranking mostly follows turnover: `M1` trades less than `B3`, and not quoting at all would beat both. When every day loses, maximum drawdown is close to the number of days times the mean loss and adds no information about risk. The annualized Sharpe ratio misleads here too: `M1` cuts the daily PnL standard deviation *#mkt.std_ratio* (#mkt.b3_std $->$ #mkt.m1_std bps/day), which makes its negative ratio larger (#mkt.m1_sharpe vs #mkt.b3_sharpe).
 
 #qfig(
   "/results/market/figures/fig2_oos_pnl_waterfall.png",
@@ -440,33 +458,15 @@ Table 8 reports equal-weight 3-asset portfolio performance across the #mkt.n_oos
 
 #qfig(
   "/results/market/figures/fig4_hmm_regime_dynamics.png",
-  [*Figure 3:* Intraday 3-state Bayesian HMM toxic-regime posterior $Pr("Toxic" | cal(I)_t)$, 10s volatility, and cumulative intraday MTM PnL during the Aug 17 `BTCUSDT` flash crash. Public order-flow features spike the toxic posterior ahead of the heaviest liquidation cascades, allowing `M1` to pull back before absorbing tail inventory.],
+  [*Figure 3:* Intraday 3-state Bayesian HMM toxic-regime posterior $Pr("Toxic" | cal(I)_t)$, 10s volatility, and cumulative intraday MTM PnL during the Aug 17 `BTCUSDT` flash crash. `M1` quotes less when the toxic posterior is high.],
   width: 88%,
 )
 
-== Queue-Position Tax, Latency Half-Life, Fee Tiers & Out-of-Regime Tardis L2 Validation
+== Queue Position, Latency & Maker-Fee Tiers
 
-Four sensitivity checks isolate the microstructure mechanisms governing real-market quoting profitability (Figure 4 and Table 10):
-
-1. *Back-of-queue adverse-selection tax:* Comparing conservative back-of-queue vs. optimistic touch-priority fills isolates an *$approx$#mkt.qt_b0 bps/notional* queue tax on static touch (`B0`: #mkt.b0_cons_edge vs #mkt.b0_opt_edge bps/not) and *$approx$#mkt.qt_b3–#mkt.qt_m1 bps/notional* on adaptive/HMM strategies (`B3`: #mkt.b3_cons_edge vs #mkt.b3_opt_edge\; `M1`: #mkt.m1_cons_edge vs #mkt.m1_opt_edge).
-2. *Latency half-life (0–250 ms):* Raising quote/cancel latency from 0 to 250 ms drives `M1`'s pick-off fill share monotonically from *0.0% to #mkt.m1_l250_pick_pct* (0 $->$ #mkt.m1_l250_pickoffs of #mkt.m1_l250_fills fills) and worsens daily PnL from #mkt.m1_l0_pnl to #mkt.m1_l250_pnl bps/day (`B3`: #mkt.b3_l0_pnl $->$ #mkt.b3_l250_pnl).
-3. *Maker-fee tiers ($-0.5$ to $+2.0$ bps):* Under a VIP $-0.5$ bps maker rebate, `M1` lowers daily bleed to #mkt.m1_reb_pnl bps/day (#mkt.m1_reb_edge bps/not), while positive $+2.0$ bps maker fees degrade passive strategies linearly (`B0`: #mkt.b0_fee2_pnl bps/day; `M1`: #mkt.m1_fee2_pnl bps/day).
-4. *Out-of-regime Tardis 5-level L2 validation (#mkt.tardis_span, #mkt.n_tardis_asset_days asset-days):* Running frozen Aug-2023 calibrations untouched on Q1 2024 5-level L2 snapshots confirms strong cross-regime generalization (Table 10): `M1` cuts daily bleed *#mkt.tardis_m1_b3* vs `B3` (#mkt.tardis_m1_mean vs #mkt.tardis_b3_mean bps/day) and *#mkt.tardis_m1_b1* vs `B1` (#mkt.tardis_b1_mean bps/day).
-
-#qtable(
-  caption: [Table 10: Out-of-Regime Tardis 5-Level L2 Validation (Frozen Aug-2023 Parameters on #mkt.tardis_span, Conservative L2 Queue).],
-  columns: (1.7fr, auto, auto, auto, auto),
-  align: (left, right, right, right, right),
-  header: ([Strategy], [Tardis L2 Mean (bps/d)], [Net Edge (bps/not)], [Maker Fills], [Pick-offs]),
-  rows: mkt.tardis_rows.map(r => (
-    hl: r.highlight,
-    cells: (
-      if r.highlight { strong(r.strategy) } else { r.strategy },
-      if r.highlight { strong(r.mean) } else { r.mean },
-      r.edge, r.fills, r.pickoffs,
-    ),
-  )),
-)
+1. *Queue position matters at the touch, not away from it.* Moving from the back to the front of the queue improves static touch quoting (`B0`) by *#mkt.qt_b0 bps/not* (#mkt.b0_cons_edge to #mkt.b0_opt_edge). For `B3` and `M1`, which quote deeper, it changes the edge by #mkt.qt_b3 and #mkt.qt_m1 bps/not. This suggests that their orders fill mostly when the price sweeps through them, whatever their rank.
+2. *Latency (0–250 ms):* raising quote/cancel latency from 0 to 250 ms raises `M1`'s pick-off fill share from *0.0% to #mkt.m1_l250_pick_pct* (#mkt.m1_l250_pickoffs of #mkt.m1_l250_fills fills) and worsens its daily PnL from #mkt.m1_l0_pnl to #mkt.m1_l250_pnl bps/day (`B3`: #mkt.b3_l0_pnl $->$ #mkt.b3_l250_pnl).
+3. *Maker-fee tiers ($-0.5$ to $+2.0$ bps):* with a $-0.5$ bps rebate `M1` still makes #mkt.m1_reb_pnl bps/day (#mkt.m1_reb_edge bps/not). At $+2.0$ bps it makes #mkt.m1_fee2_pnl and `B0` #mkt.b0_fee2_pnl.
 
 #qfig(
   "/results/market/figures/fig3_latency_fee_sensitivity.png",
@@ -477,32 +477,33 @@ Four sensitivity checks isolate the microstructure mechanisms governing real-mar
 // ============================================================================
 // SECTION 5
 // ============================================================================
-= Native C++20 Replay Engine, 32-Day Multi-Regime Alpha & Breakeven Frontier
+= C++20 Replay Engine, 32-Day Study, Untouched Holdout & Breakeven Frontier
 
 == Zero-Dependency C++20 LOB Replay & HMM Accelerator
 
-Scaling event-driven LOB evaluation from 21 OOS asset-days to a #alpha.n_oos_asset_days\-asset-day multi-regime walk-forward and a #front.n_cells\-cell breakeven frontier requires native execution speed. `src/trade_learning/market/_fast_replay.cpp` (wired via `native.py` and `setup.py` with `optional=True` and graceful pure-Python fallback) implements the single-pass index builder, online 3-state HMM filter, built-in `B0..M2` quoting loops, precomputed-quotes kernel, and dynamic reservation-schedule kernel in pure ISO C++20 (`<Python.h>` buffer protocol + C++20 STL, Shewchuk exact summation, GIL-released hot loops, `-std=c++20 -O3 -ffp-contract=off -Wall -Wextra -Wpedantic`, zero compiler warnings).
+`src/trade_learning/market/_fast_replay.cpp` (wired via `native.py` and `setup.py` with `optional=True` and a pure-Python fallback) implements the index builder, online 3-state HMM filter, built-in `B0..M2` quoting loops, precomputed-quotes kernel, and the reservation-schedule kernel that runs `M3`, `M4` and `M5` in pure ISO C++20 (`<Python.h>` buffer protocol + C++20 STL, Shewchuk exact summation, GIL-released hot loops, `-std=c++20 -O3 -ffp-contract=off -Wall -Wextra -Wpedantic`).
 
-Across both real cached benchmark days (`results/market/cpp_benchmark.json`, Table 11), C++20 matches pure Python *bit-for-bit* (max diff #cpp.max_diff, reconciliation error $<=$ #cpp.l1_recon_usd USD on L1 and #cpp.l2_recon_usd USD on L2), delivering *#cpp.l1_speedup / #cpp.l1_fast_speedup* speedup on Binance L1 (3.50M events) and *#cpp.l2_speedup / #cpp.l2_fast_speedup* on Tardis 5-level L2 (1.74M events), up to #cpp.m1_ev_s events/s on `M1`. The reservation-schedule kernel also matches pure-Python `M3`/`M4` to $< 10^(-11)$, executing the entire #alpha.n_total_asset_days\-asset-day study plus #front.n_cells\-cell frontier in *#alpha.elapsed_s*.
+On one cached day, #cpp.day with #cpp.events events, C++20 matches pure Python exactly (max diff #cpp.max_diff) and runs the `B0..M2` ladder *#cpp.speedup* faster, or *#cpp.fast_speedup* without per-fill records (Table 11). Once the data is cached, the complete study of #alpha.n_total_asset_days asset-days with its frontier takes #alpha.elapsed_min on 4 x86-64 cores.
 
 #qtable(
-  caption: [Table 11: Verified C++20 vs. Pure-Python LOB Replay Throughput and Bit-Exact Parity (`results/market/cpp_benchmark.json`).],
-  columns: (1.85fr, auto, auto, auto, auto, auto, auto, auto),
-  align: (left, right, right, right, right, right, right, right),
+  caption: [Table 11: C++20 vs. Pure-Python Replay on #cpp.day (Median Wall-Clock Times, `results/market/cpp_benchmark.json`).],
+  columns: (1.85fr, auto, auto, auto, auto, auto, auto),
+  align: (left, right, right, right, right, right, right),
   font-size: 7.2pt,
-  header: ([Workload], [Events], [Py (ms)], [C++ Full], [C++ Fast], [Speedup (Full/Fast)], [Peak], [Max Diff]),
+  header: ([Workload], [Py (ms)], [C++ Full], [C++ Fast], [Speedup (Full/Fast)], [Fast Throughput], [Max Diff]),
   rows: cpp.rows.map(r => (
     hl: r.highlight,
-    cells: (r.workload, r.events, r.py_ms, r.cpp_ms, r.fast_ms, strong(r.speedup), r.peak, r.diff),
+    cells: (r.workload, r.py_ms, r.cpp_ms, r.fast_ms, strong(r.speedup), r.peak, r.diff),
   )),
 )
 
-== Strictly Causal Microstructure Alpha & 32-Day Multi-Regime Walk-Forward
+== Causal Alpha, Fill-Conditioned Quoting & 32-Day Walk-Forward
 
-To evaluate microstructure alpha and asymmetric toxic defense beyond a single crash week, `src/trade_learning/market/{alpha,strategies,frontier}.py` runs a contiguous *40-day / #alpha.n_total_asset_days\-asset-day* study (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, 120/120 SHA-256 verified): *Train* (#alpha.train_span, 6d, fitting all ridge alpha weights and HMM models) $->$ *Validation* (#alpha.val_span, 2d, freezing $gamma = #alpha.gamma$ and `dir_pull_alpha_z` $= #alpha.dir_pull_z$) $->$ *Strict OOS* (#alpha.oos_span, *#alpha.n_oos_days calendar days / #alpha.n_oos_asset_days asset-days / 8.29M 1s steps*; max reconciliation error #alpha.max_recon_err bps/day) spanning *Crash* (#alpha.n_crash d), *Trend/Squeeze* (#alpha.n_trend d), and *Calm* (#alpha.n_calm d) regimes.
+`src/trade_learning/market/{alpha,strategies,fill_edge,frontier}.py` runs a contiguous *40-day / 120-asset-day* study (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`), then a separate #alpha.n_holdout_days\-day holdout. The 40 days split into *Train* (#alpha.train_span, 6d, fitting all ridge alpha weights, HMM models, `M2`'s private likelihood and `M5`'s fill model) $->$ *Validation* (#alpha.val_span, 2d, freezing $gamma = #alpha.gamma$, `dir_pull_alpha_z` $= #alpha.dir_pull_z$ and `M5`'s `min_edge` $= #alpha.min_edge$ bps) $->$ *OOS* (#alpha.oos_span, *#alpha.n_oos_days calendar days / #alpha.n_oos_asset_days asset-days / 8.29M 1s steps*; max reconciliation error #alpha.max_recon_err bps/day) spanning *Crash* (#alpha.n_crash d), *Trend/Squeeze* (#alpha.n_trend d), and *Calm* (#alpha.n_calm d) regimes.
 
-- *Causal alpha suite (`alpha.py`):* Multi-horizon (1s, 3s, 10s) Cont–Kukanov–Stoikov OFI, signed trade imbalance, bivariate self-exciting Hawkes buy/sell arrival intensity, and cross-asset `BTCUSDT` $->$ `ETHUSDT/SOLUSDT` lead-lag strictly enforcing `btc_ts <= target_ts` (verified via real-tape 12:00 UTC scramble prefix-invariance tests). Table 12 confirms strong standalone 5s OOS predictive IC across all three assets.
-- *New strategies (`strategies.py`):* `M3_LeadLagHMM_CJ` adds Train-calibrated lead-lag + OFI/Hawkes reservation-price alpha onto `M1`; `M4_AsymSkewLeadLagHMM_CJ` adds *asymmetric one-sided toxic skew and directional pull-back* (pulling only the exposed side during directional sweeps while continuing to quote passively on the safe side, plus Hawkes burst defense).
+- *Causal alpha suite (`alpha.py`):* Multi-horizon (1s, 3s, 10s) Cont–Kukanov–Stoikov OFI, signed trade imbalance, bivariate self-exciting Hawkes buy/sell arrival intensity, and cross-asset `BTCUSDT` $->$ `ETHUSDT/SOLUSDT` lead-lag strictly enforcing `btc_ts <= target_ts` (verified via real-tape 12:00 UTC scramble prefix-invariance tests). Before execution, 5s forward returns are predictable on all three assets (Table 12).
+- *Alpha strategies (`strategies.py`):* `M3_LeadLagHMM_CJ` adds that alpha to the reservation price of `M1`. `M4_AsymSkewLeadLagHMM_CJ` adds asymmetric one-sided toxic skew and directional pull-back, which removes only the exposed side during sweeps.
+- *Fill-conditioned quoting (`fill_edge.py`):* `M3` and `M4` forecast the unconditional price move, but an order fills when the market comes to it. `M5_FillEdge` instead fits the edge of a fill, its spread capture plus the 5 s markout after it, on the touch fills of the Train days under the same queue bound. It quotes a side at the touch when that prediction exceeds `min_edge`, and otherwise only to reduce inventory. Averaged over all Train touch fills, that edge is negative for every asset and both bounds, so the gain can only come from selecting fills.
 
 #qtable(
   caption: [Table 12: Standalone 32-Day OOS 5-Second Forward Return Predictive IC (`results/market/multi_regime_alpha_ic.csv`).],
@@ -516,42 +517,71 @@ To evaluate microstructure alpha and asymmetric toxic defense beyond a single cr
   )),
 )
 
-#qtable(
-  caption: [Table 13: 32-Day Multi-Regime OOS Portfolio Ladder (50 ms Latency, 0 bps Maker Fee; Conservative vs. Optimistic Upper Bound).],
+#let ladder(caption, rows) = qtable(
+  caption: caption,
   columns: (1.55fr, auto, auto, auto, auto, auto, auto, auto),
   align: (left, right, right, right, right, right, right, right),
   font-size: 7.3pt,
   header: (
-    [Strategy], [Cons. (bps/d)], [HAC SE], [Max DD], [Cons. (bp/not)],
-    [Opt. (bps/d)], [Opt. (bp/not)], [Opt. 5s Mk],
+    [Strategy], [Back (bps/d)], [HAC SE], [Back (bps/not)],
+    [Front (bps/d)], [HAC SE], [Front (bps/not)], [Front 5s Mk],
   ),
-  rows: alpha.oos_rows.map(r => (
+  rows: rows.map(r => (
     hl: r.highlight,
     cells: (
       if r.highlight { strong(r.strategy) } else { r.strategy },
-      if r.highlight { strong(r.cons_mean) } else { r.cons_mean },
-      r.cons_se, r.cons_dd, r.cons_edge,
+      r.cons_mean, r.cons_se, r.cons_edge,
       if r.highlight { strong(r.opt_mean) } else { r.opt_mean },
+      r.opt_se,
       if r.highlight { strong(r.opt_edge) } else { r.opt_edge },
       r.opt_mk5s,
     ),
   )),
 )
 
-Every public-signal layer produces statistically decisive 32-day paired OOS gains under conservative back-of-queue (`M1` $minus$ `B3` $= #alpha.m1_b3_diff$ bps/d, $t = #alpha.m1_b3_t, p = #alpha.m1_b3_p$; `M3` $minus$ `M1` $= #alpha.m3_m1_diff$, $t = #alpha.m3_m1_t, p = #alpha.m3_m1_p$; `M4` $minus$ `M3` $= #alpha.m4_m3_diff$, $t = #alpha.m4_m3_t, p = #alpha.m4_m3_p$; *`M4` $minus$ `B3` $= #alpha.m4_b3_diff$ bps/d, $t = #alpha.m4_b3_t, p = #alpha.m4_b3_p$, #alpha.m4_b3_win = 100% win rate*, cutting Max DD *#sym.minus#alpha.m4_dd_cut* and SE *#alpha.m4_se_ratio*). Private execution feedback does not: `M2` $minus$ `M1` $= #alpha.m2_m1_cons_diff$ bps/d ($t = #alpha.m2_m1_cons_t, p = #alpha.m2_m1_cons_p$, #alpha.m2_m1_cons_win days won). Under the idealized queue-priority (`optimistic`) upper bound with zero rebate, `M3` (*#alpha.m3_opt_mean bps/d*, *#alpha.m3_opt_edge bps/not*) and `M4` (*#alpha.m4_opt_mean bps/d*, *#alpha.m4_opt_edge bps/not*, 5s markout *#alpha.m4_opt_mk5s bps*) cross cleanly positive across *all three regimes* (Crash #alpha.m4_crash_opt, Trend/Squeeze #alpha.m4_trend_opt, Calm #alpha.m4_calm_opt bps/d; `M4` $minus$ `M3` $= #alpha.m4_m3_opt_diff$, $t = #alpha.m4_m3_opt_t$; Figure 5).
+#ladder([Table 13: 32-Day OOS Portfolio Ladder from the Back and the Front of the Queue (50 ms, 0 bps Maker Fee).], alpha.oos_rows)
+
+From the back of the queue, no strategy makes money and `M5` hardly trades. From the front, `M3` and `M4` stay negative (#alpha.m3_opt_mean and #alpha.m4_opt_mean bps/d) and `M5` earns *#alpha.m5_opt_mean bps/d* (#alpha.m5_opt_edge bps/not; Figure 5).
+
+*Trading less is not trading better.* Every step of the ladder improves daily PnL, but most of the back-of-queue gain comes from lower turnover. Table 14 gives the turnover effect at the old edge per dollar, then the edge effect at the new turnover. The alpha in `M3` and `M4` improves the edge of front-of-queue fills and does nothing measurable for back-of-queue fills. `M5` gains mostly by trading more where fills pay. Private feedback helps under both bounds: `M2` $minus$ `M1` is #alpha.m2_m1_cons_diff bps/d ($t = #alpha.m2_m1_cons_t, p = #alpha.m2_m1_cons_p$, #alpha.m2_m1_cons_win days won) from the back and #alpha.m2_m1_opt_diff from the front, mostly because `M2` quotes less.
+
+#qtable(
+  caption: [Table 14: Paired 32-Day OOS Contrasts Split into Turnover and Edge Effects (bps/day).],
+  columns: (1.2fr, auto, auto, auto, auto, auto),
+  align: (left, left, right, right, right, right),
+  font-size: 7.3pt,
+  header: ([Paired Contrast], [Queue], [Mean Diff], [$t_"HAC"$], [From Turnover], [From Edge]),
+  rows: alpha.split_rows.map(r => (
+    hl: r.highlight,
+    cells: (r.pair, r.queue, strong(r.diff), r.t, r.turnover, r.edge),
+  )),
+)
 
 #qfig(
   "/results/market/figures/fig5_multi_regime_alpha.png",
-  [*Figure 5:* 32-day multi-regime OOS cumulative PnL under conservative back-of-queue (A) and idealized queue-priority (B) at 50 ms / 0 bps fee, regime-stratified daily conservative PnL with 95% HAC CIs across Crash, Trend/Squeeze, and Calm days (C), and standalone causal 5s OOS predictive IC across assets (D).],
+  [*Figure 5:* 32-day multi-regime OOS cumulative PnL from the back (A) and the front (B) of the queue at 50 ms / 0 bps fee, regime-stratified daily back-of-queue PnL with 95% HAC CIs across Crash, Trend/Squeeze, and Calm days (C), and standalone causal 5s OOS predictive IC across assets (D).],
   width: 75%,
 )
 
+== Untouched #alpha.n_holdout_days\-Day Holdout
+
+The 32 OOS days had already been studied when `M5` was designed. To test it on data that no choice had touched, the frozen study was run once on a holdout fixed in advance: every sixth day from #alpha.holdout_span, with every model and threshold unchanged since August 2023 (Table 15, `results/market/holdout_daily.csv`).
+
+#ladder([Table 15: #alpha.n_holdout_days\-Day Holdout, Everything Frozen (50 ms, 0 bps Maker Fee).], alpha.holdout_rows)
+
+- *The front-of-queue result holds.* `M5` earns *#alpha.hold_m5_mean bps/day* (95% HAC CI #alpha.hold_m5_ci, #alpha.hold_m5_up days positive) and beats `M4` by #alpha.hold_m5_m4_diff ($t = #alpha.hold_m5_m4_t$).
+- *It is mostly a `BTCUSDT` result:* #alpha.hold_m5_btc on `BTCUSDT`, #alpha.hold_m5_eth on `ETHUSDT` and #alpha.hold_m5_sol bps/day on `SOLUSDT`.
+- *It depends on queue priority and on fees.* From the back of the queue `M5` makes #alpha.hold_m5_cons bps/day. From the front, its edge is #alpha.hold_m5_edge bps per dollar on about \$#alpha.hold_m5_turnover traded per asset-day, so a maker fee above #alpha.hold_m5_fee bps removes it.
+- *Private feedback still helps slightly:* `M2` $minus$ `M1` is #alpha.hold_m2_m1_diff bps/day ($p = #alpha.hold_m2_m1_p$) from the back of the queue, again mostly from lower turnover.
+
+These days are now used. A further change to `M5` needs new ones.
+
 == #front.n_cells\-Cell Breakeven Frontier & Component Attribution Bridge
 
-Sweeping `latency_ms` $in {0, 5, 10, 20, 50, 100}$ $times$ `maker_fee_bps` $in {-1.0, -0.5, 0.0, +1.0}$ $times$ `{conservative, optimistic}` $times$ `{B3, M1, M3, M4}` maps *#front.n_cells cells* (*#front.n_positive/#front.n_cells positive*, strictly decreasing in maker fee but not monotonic in latency for conservative `B3`, `M1` and `M3`, `results/market/breakeven_frontier.json`, max reconciliation error $<=$ #front.max_recon_err bps/day; Table 14 & Figure 6).
+The frontier replays `latency_ms` $in {0, 5, 10, 20, 50, 100}$ $times$ `{conservative, optimistic}` $times$ `{B3, M1, M3, M4, M5}` on the 32 OOS days, #front.n_replays portfolio replays in all. Shifting each by `maker_fee_bps` $in {-1.0, -0.5, 0.0, +1.0}$ gives *#front.n_cells cells* (*#front.n_positive/#front.n_cells positive*, strictly decreasing in maker fee but not monotonic in latency, `results/market/breakeven_frontier.json`; Table 16 & Figure 6). Without a rebate only #front.n_positive_free cells are positive: `M5` from the front of the queue, at each latency.
 
 #qtable(
-  caption: [Table 14: Exact Component Attribution Bridge from Baseline `B3` to Positive OOS Edge (32 OOS Days, `breakeven_frontier.json`).],
+  caption: [Table 16: Component Attribution Bridge from Baseline `B3` to Positive OOS Edge (32 OOS Days, `breakeven_frontier.json`).],
   columns: (1.75fr, auto, auto, auto, auto, auto),
   align: (left, right, right, right, right, center),
   font-size: 7.5pt,
@@ -570,14 +600,14 @@ Sweeping `latency_ms` $in {0, 5, 10, 20, 50, 100}$ $times$ `maker_fee_bps` $in {
 )
 
 #block(breakable: false)[
-  *Honest framing of fill-priority bounds.* Live exchange queue priority sits strictly between the two brackets:
-  - *Worst-case back-of-queue (`conservative`):* Requiring the entire visible touch queue to clear imposes an exact *$approx$#front.queue_tax bps/notional* queue adverse-selection tax. Even at 0 ms latency and $-1.0$ bps maker rebate, `M4` narrows to *#front.m4_cons_best_edge bps/not* (#front.m4_cons_best_pnl bps/d, #front.m4_cons_best_win positive days, breakeven fee #front.m4_cons_best_be bps)—demonstrating that unprioritized back-of-queue quoting requires rebates above $approx$1.04 bps on thick perpetuals.
-  - *Idealized front-of-queue (`optimistic` upper bound):* Represents immediate queue priority (and its high daily consistency reflects zero queue tax, not live-executable net Sharpe). Under this upper bound, `M3` and `M4` cross cleanly positive across all latencies 0–100 ms even at 0.0 bps zero rebate (`M4` at 5 ms, 0 bps: *#front.m4_opt_5_0_edge bps/not / #front.m4_opt_5_0_pnl bps/d*; at $-0.5$ bps VIP rebate: *#front.m4_opt_5_reb_edge bps/not / #front.m4_opt_5_reb_pnl bps/d*), while unenhanced `B3` ($-0.348$ bp/not) and `M1` ($-0.364$ bp/not) stay negative—proving that *both* causal alpha + asymmetric pull-back *and* queue priority (or VIP rebates) are jointly necessary.
+  - *Back of the queue:* `M4` needs the best case of the grid, 0 ms latency and a $-1.0$ bps rebate, to reach *#front.m4_cons_best_edge bps/not* (#front.m4_cons_best_pnl bps/d).
+  - *Front of the queue:* this is an upper bound, because a live order joins behind the volume already displayed. `M4` stays just below zero without a rebate at every latency (#front.m4_front_lo to #front.m4_front_hi bps/not). `M5` stays above it (*#front.m5_front_lo to #front.m5_front_hi bps/not*).
+  - *The value of priority depends on the strategy:* at 50 ms it is worth #front.priority_m4 bps/not to `M4` and #front.priority_m1 to `M1`, so there is no single queue tax.
 ]
 
 #qfig(
   "/results/market/figures/fig6_breakeven_frontier.png",
-  [*Figure 6:* 192-cell breakeven frontier for `M4` under conservative back-of-queue (A) vs. optimistic queue-priority upper bound (B), latency-curve crossing across strategies (C), and the exact 7-stage component attribution bridge from baseline `B3` to positive edge (D).],
+  [*Figure 6:* Breakeven frontier from the front of the queue for `M4` (A) and `M5` (B), edge against latency across strategies (C), and the component attribution bridge from baseline `B3` to positive edge (D).],
   width: 81%,
 )
 
@@ -586,15 +616,14 @@ Sweeping `latency_ms` $in {0, 5, 10, 20, 50, 100}$ $times$ `maker_fee_bps` $in {
 // ============================================================================
 = Desk Conclusion: Private Feedback, Causal Alpha & Queue Priority
 
-Synthesizing the information-theoretic bounds, the Chebyshev/Bayes-adaptive phase boundary, and the 40-day Binance/Tardis LOB backtests yields a unified desk decision framework:
-
-- *Thick, transparent CLOBs (`BTCUSDT`, `ETHUSDT`):* Bayesian HMM filtering of public order flow, realized volatility, and sweep intensity (`M1`) beats the adaptive baseline `B3`. Adding private feedback (`M2`) brings the portfolio no significant gain under either fill bound. Public data keeps arriving while the quoter abstains, avoiding the self-censoring trap of the synthetic model.
-- *Opaque, thin, or high-latency venues:* Private execution feedback (`M2` / active probing) improves per-fill edge by #mkt.m2_m1_edge bps/notional in the flash-crash window (#mkt.sol_m2_m1 bps/d on thinner `SOLUSDT`) and adds a statistically insignificant #alpha.m2_m1_opt_diff bps/d ($p = #alpha.m2_m1_opt_p$) under 32-day queue-priority fills but #alpha.m2_m1_cons_diff bps/d ($p = #alpha.m2_m1_cons_p$) under back-of-queue fills. It becomes economically decisive in the phase-boundary region identified by our theory and solver: *OTC/RFQ dealer streams, dark pools, thin altcoin books, and high-latency venues*.
-- *Crossing breakeven on thick perpetual CLOBs* requires stacking three orthogonal levers isolated by our 192-cell frontier: (1) *HMM toxic defense + asymmetric one-sided pull-back* (`M4` $minus$ `B3` $= #alpha.m4_b3_diff$ bps/d conservative, 100% win rate), (2) *strictly causal cross-asset lead-lag & Hawkes alpha* (lifting zero-rebate queue-priority edge from $-0.364$ to #alpha.m4_opt_edge bps/not), and (3) *queue priority / VIP maker rebates* to clear the $approx$#front.queue_tax bps/not back-of-queue adverse-selection tax.
+- *Queue position comes first.* On these three perpetuals, passive quoting from the back of the queue lost money for every strategy tested, on both sets of 32 days. No signal tested here changed that. The best response was to stop quoting.
+- *With front-of-queue priority, conditioning on the fill turns the portfolio positive.* Return forecasts with an IC of 0.15 to 0.20 leave `M4` just below breakeven over the three assets, although it is positive on `BTCUSDT` alone. `M5` predicts the value of the fill itself and stays positive on the untouched holdout, by #alpha.hold_m5_fee bps per traded dollar. Whether a live order can earn that depends on how close to the front it gets, which public data cannot show.
+- *Private execution feedback has a small positive value.* With a likelihood fitted on its own fills, `M2` improves on `M1` over the 7-day window, the 32 OOS days and the holdout. It gains mainly by quoting less, and it still loses money overall. Public data keeps arriving while the quoter abstains, which avoids the self-censoring trap of the synthetic model.
+- *Not tested here:* the theory and the Bayes-adaptive solver suggest that private feedback should matter more where public data is poor, such as OTC/RFQ venues, dark pools, or thin books. This study has no data from such venues.
 
 #block(breakable: false, above: 0.70em)[
   #set text(size: 7.85pt, fill: slate)
-  *Revision note (24 December 2026).* The replay now delivers private markouts to `M2` in fill order. Rerunning both studies on the same data changed only `M2` results and no conclusion. The largest change is the 32-day front-of-queue `M2` $minus$ `M1` gain, from +4.41 ($p = 0.086$) to #alpha.m2_m1_opt_diff bps/d ($p = #alpha.m2_m1_opt_p$).
+  *Revision note (24 December 2026).* The fill model was wrong, and correcting it reverses the main market result. Once an order's turn had come, the replay let any trade fill all of it, so a print of 0.001 BTC could fill an order of 0.25 BTC. A print now fills at most its own size. On the same 32 days, `M4` from the front of the queue goes from +314.61 to #alpha.m4_opt_mean bps/day and `M3` from +192.06 to #alpha.m3_opt_mean. The claims that both cross breakeven without a rebate, and that the back of the queue costs a fixed 1.41 bps/not, are withdrawn. `M2` is recalibrated on its own Train fills, and its gain over `M1` from the back of the queue goes from $-1.98$ to #alpha.m2_m1_cons_diff bps/day. The Tardis L2 results used the previous fill model and are removed until they are rerun. `M5`, the holdout, the turnover split and Table 3 are new.
 ]
 
 // ============================================================================

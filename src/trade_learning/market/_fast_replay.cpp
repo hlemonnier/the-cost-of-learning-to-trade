@@ -27,6 +27,7 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
 constexpr double kLn2 = 0.693147180559945309417232121458176568;
 constexpr double kPriceEps = 1e-12;
+constexpr double kClipEps = 1e-9;
 
 // ---------------------------------------------------------------------------
 // RAII CPython buffer view (zero-copy direct access to contiguous NumPy arrays)
@@ -55,8 +56,6 @@ template <typename T>
     return code == 'q' || (code == 'l' && sizeof(long) == 8);
   } else if constexpr (std::is_same_v<T, int32_t>) {
     return code == 'i' || (code == 'l' && sizeof(long) == 4);
-  } else if constexpr (std::is_same_v<T, int16_t>) {
-    return code == 'h';
   } else if constexpr (std::is_same_v<T, int8_t>) {
     return code == 'b' || code == '?';
   } else {
@@ -388,6 +387,7 @@ struct RestingOrder {
   double depth_bps = 0.0;
   double queue_ahead = 0.0;
   bool require_strict_through = false;
+  double remaining = 0.0;  // unfilled size in clips
 };
 
 struct PendingMarkout {
@@ -439,6 +439,7 @@ struct RawFill {
   bool is_maker = false;
   bool is_pickoff = false;
   double depth_bps = 0.0;
+  double clips = 0.0;
 };
 
 struct ReplayOutput {
@@ -465,14 +466,15 @@ struct ReplayOutput {
   double liquidation_bps_notional = 0.0;
   double reconciliation_error_bps_day = 0.0;
   int64_t maker_fills = 0;
+  double maker_clips = 0.0;
   int64_t taker_fills = 0;
   int64_t latency_pickoff_fills = 0;
   int64_t submitted_sides = 0;
   double fill_rate = 0.0;
   int64_t gtx_rejects = 0;
-  int terminal_inventory_clips = 0;
+  double terminal_inventory_clips = 0.0;
   double mean_abs_inventory_clips = 0.0;
-  int max_abs_inventory_clips = 0;
+  double max_abs_inventory_clips = 0.0;
   double avg_holding_time_s = 0.0;
   std::vector<double> markout_curve;
   std::array<std::vector<double>, 3> markout_by_depth;
@@ -528,7 +530,7 @@ struct ReplayOutput {
 }
 
 // ---------------------------------------------------------------------------
-// LOB execution helpers (L2 queue lookup + millisecond trade scan)
+// LOB execution helpers (L2 queue lookup + time-ordered trade and quote scan)
 // ---------------------------------------------------------------------------
 
 inline std::pair<double, bool> l2_queue_at_price(
@@ -558,55 +560,86 @@ inline std::pair<double, bool> l2_queue_at_price(
   return {0.0, true};
 }
 
-inline std::pair<bool, int64_t> check_resting_fills(
+// Round a fractional position to whole clips, halves away from zero.
+[[nodiscard]] inline int whole_clips(double position) noexcept {
+  const int whole = static_cast<int>(std::floor(std::abs(position) + 0.5));
+  return position >= 0.0 ? whole : -whole;
+}
+
+// Exact match with replay.py::_scan_resting_order, which documents the fill rules.
+// Quote arrays are seen from the order's side. Calls emit(fill_ts, clips).
+template <typename EmitFn>
+inline void scan_resting_order(
     RestingOrder& order,
-    int64_t t_start_idx,
-    int64_t t_end_idx,
+    int64_t t_lo,
+    int64_t t_hi,
     const int64_t* t_ts,
     const double* t_px,
     const double* t_qty,
-    const int8_t* t_side) noexcept {
-  const int side = order.side;
+    const int8_t* t_side,
+    int64_t q_lo,
+    int64_t q_hi,
+    const int64_t* q_ts,
+    const double* own_px,
+    const double* own_qty,
+    const double* opp_px,
+    double clip_qty,
+    bool conservative,
+    EmitFn&& emit) {
+  const double side = static_cast<double>(order.side);
+  const int8_t opp_side = static_cast<int8_t>(-order.side);
   const double px = order.price;
-  const bool strict = order.require_strict_through;
-  const int8_t opp_side = static_cast<int8_t>(-side);
-  const double px_lo = px - kPriceEps;
-  const double px_hi = px + kPriceEps;
-
-  if (side > 0) {
-    for (int64_t j = t_start_idx; j < t_end_idx; ++j) {
-      if (t_side[j] != opp_side) {
+  int64_t i = t_lo;
+  int64_t j = q_lo;
+  while (order.remaining > 0.0 && (i < t_hi || j < q_hi)) {
+    if (i < t_hi && (j >= q_hi || t_ts[i] <= q_ts[j])) {
+      if (t_side[i] != opp_side) {
+        ++i;
         continue;
       }
-      const double tp = t_px[j];
-      if (tp < px_lo) {
-        return {true, t_ts[j]};
-      }
-      if (!strict && tp <= px_hi) {
-        order.queue_ahead -= t_qty[j];
-        if (order.queue_ahead <= 0.0) {
-          return {true, t_ts[j]};
+      const double gap = side * (t_px[i] - px);  // negative: traded through the order
+      double avail = 0.0;
+      if (gap < -kPriceEps) {
+        avail = t_qty[i];
+      } else if (gap <= kPriceEps && !order.require_strict_through) {
+        order.queue_ahead -= t_qty[i];
+        if (order.queue_ahead < 0.0) {
+          avail = -order.queue_ahead;
+          order.queue_ahead = 0.0;
         }
       }
-    }
-  } else {
-    for (int64_t j = t_start_idx; j < t_end_idx; ++j) {
-      if (t_side[j] != opp_side) {
-        continue;
+      if (avail > 0.0) {
+        double clips = avail / clip_qty;
+        if (order.remaining - clips <= kClipEps) {
+          clips = order.remaining;
+        }
+        order.remaining -= clips;
+        emit(t_ts[i], clips);
       }
-      const double tp = t_px[j];
-      if (tp > px_hi) {
-        return {true, t_ts[j]};
-      }
-      if (!strict && tp >= px_lo) {
-        order.queue_ahead -= t_qty[j];
-        if (order.queue_ahead <= 0.0) {
-          return {true, t_ts[j]};
+      ++i;
+    } else {
+      const double cross = side * (opp_px[j] - px);
+      if (cross < -kPriceEps || (conservative && cross <= kPriceEps)) {
+        const double clips = order.remaining;
+        order.remaining = 0.0;
+        emit(q_ts[j], clips);
+      } else if (conservative) {
+        const double gap = side * (own_px[j] - px);
+        if (gap < -kPriceEps) {
+          order.queue_ahead = 0.0;
+          order.require_strict_through = false;
+        } else if (gap <= kPriceEps) {
+          if (order.require_strict_through) {
+            order.queue_ahead = own_qty[j];
+            order.require_strict_through = false;
+          } else if (own_qty[j] < order.queue_ahead) {
+            order.queue_ahead = own_qty[j];
+          }
         }
       }
+      ++j;
     }
   }
-  return {false, 0};
 }
 
 // ---------------------------------------------------------------------------
@@ -618,7 +651,7 @@ ReplayOutput run_replay_core(
     const TapeView& tape,
     const IndexView& idx,
     const ConfigCpp& cfg,
-    int16_t* trace_inv,
+    double* trace_inv,
     double* trace_mtm,
     StepFn&& step_fn) {
   const int64_t n_steps = idx.n_steps;
@@ -637,8 +670,6 @@ ReplayOutput run_replay_core(
 
   const int64_t* dec_ts = idx.dec_ts.cdata();
   const double* mid_arr = idx.mid.cdata();
-  const double* fwd_min_sell = idx.fwd_min_sell.cdata();
-  const double* fwd_max_buy = idx.fwd_max_buy.cdata();
   const int64_t* fwd_tr_s = idx.fwd_tr_s.cdata();
   const int64_t* fwd_tr_e = idx.fwd_tr_e.cdata();
 
@@ -655,10 +686,13 @@ ReplayOutput run_replay_core(
   const bool has_lat = cfg.latency_ms > 0;
   const int64_t fb_mk_ms = cfg.feedback_markout_ms;
   const int64_t end_ts = q_ts[nq - 1];
+  const double qmax_d = static_cast<double>(qmax);
 
   ExactSum cash_fsum;
   double running_cash_usd = 0.0;
-  int q_clips = 0;
+  double pos = 0.0;  // signed position in clips
+  double maker_clips = 0.0;
+  double taker_clips_done = 0.0;
   double traded_notional = 0.0;
   double maker_notional = 0.0;
   double maker_fees = 0.0;
@@ -680,7 +714,7 @@ ReplayOutput run_replay_core(
   raw_fills.reserve(2048);
 
   double inv_abs_sum = 0.0;
-  int max_abs_inv = 0;
+  double max_abs_inv = 0.0;
   FeedbackCpp prev_fb{};
 
   int64_t last_fq_pos = 0;
@@ -690,22 +724,29 @@ ReplayOutput run_replay_core(
                        double fill_px,
                        bool is_maker,
                        bool is_pickoff,
-                       double depth_bps) {
-    const double qty = clip_qty;
+                       double depth_bps,
+                       double clips) {
+    const double qty = clip_qty * clips;
     const double fee_rate = is_maker ? maker_fee_rate : taker_fee_rate;
     const double fee_usd = qty * fill_px * fee_rate;
     const double cf = -(static_cast<double>(side) * qty * fill_px + fee_usd);
     cash_fsum.add(cf);
     running_cash_usd += cf;
-    q_clips += side;
+    pos += static_cast<double>(side) * clips;
+    const double whole = static_cast<double>(whole_clips(pos));
+    if (std::abs(pos - whole) <= kClipEps) {
+      pos = whole;
+    }
     const double not_usd = qty * fill_px;
     traded_notional += not_usd;
     if (is_maker) {
       ++maker_fills;
+      maker_clips += clips;
       maker_notional += not_usd;
       maker_fees += fee_usd;
     } else {
       ++taker_fills;
+      taker_clips_done += clips;
     }
     if (is_pickoff) {
       ++pickoff_fills;
@@ -745,15 +786,16 @@ ReplayOutput run_replay_core(
         is_maker,
         is_pickoff,
         depth_bps,
+        clips,
     });
     if (is_maker) {
       // The bid is checked first, so an ask booked later may have filled earlier.
       const int64_t mature_ts = fill_ts + fb_mk_ms;
-      auto pos = pending_mk.end();
-      while (pos != pending_mk.begin() && (pos - 1)->mature_ts > mature_ts) {
-        --pos;
+      auto slot = pending_mk.end();
+      while (slot != pending_mk.begin() && (slot - 1)->mature_ts > mature_ts) {
+        --slot;
       }
-      pending_mk.insert(pos, PendingMarkout{
+      pending_mk.insert(slot, PendingMarkout{
           mature_ts,
           fill_ts,
           side,
@@ -764,8 +806,31 @@ ReplayOutput run_replay_core(
     }
   };
 
-  // Monotonic cursor for act_q_idx (act_ts[k] is non-decreasing)
+  // Run one resting order through a window; return whether it traded.
+  auto work_order = [&](RestingOrder& order,
+                        int64_t t_lo,
+                        int64_t t_hi,
+                        int64_t q_lo,
+                        int64_t q_hi,
+                        bool pickoff) -> bool {
+    if (!order.active || order.remaining <= 0.0) {
+      return false;
+    }
+    bool traded = false;
+    const bool is_bid = order.side > 0;
+    scan_resting_order(
+        order, t_lo, t_hi, t_ts, t_px, t_qty, t_side, q_lo, q_hi, q_ts,
+        is_bid ? q_bp : q_ap, is_bid ? q_bq : q_aq, is_bid ? q_ap : q_bp,
+        clip_qty, conservative, [&](int64_t fts, double clips) {
+          book_fill(fts, order.side, order.price, true, pickoff, order.depth_bps, clips);
+          traded = true;
+        });
+    return traded;
+  };
+
+  // Monotonic cursors: act_ts[k] and dec_ts[k] are non-decreasing
   int64_t cur_act_q_ub = 0;
+  int64_t cur_dec_q_ub = advance_upper_bound(q_ts, nq, 0, dec_ts[0]);
   int64_t cur_mat_q_ub = 0;
 
   for (int64_t k = 0; k < n_steps; ++k) {
@@ -801,19 +866,18 @@ ReplayOutput run_replay_core(
     }
 
     // 2. Inventory & trace accounting
-    const int abs_q = (q_clips >= 0) ? q_clips : -q_clips;
-    inv_abs_sum += static_cast<double>(abs_q);
+    const double abs_q = std::abs(pos);
+    inv_abs_sum += abs_q;
     if (abs_q > max_abs_inv) {
       max_abs_inv = abs_q;
     }
     if (trace_inv != nullptr && trace_mtm != nullptr) {
-      trace_inv[k] = static_cast<int16_t>(q_clips);
-      trace_mtm[k] =
-          running_cash_usd + static_cast<double>(q_clips) * clip_qty * mid_arr[k];
+      trace_inv[k] = pos;
+      trace_mtm[k] = running_cash_usd + pos * clip_qty * mid_arr[k];
     }
 
     // 3. Strategy decision at step k
-    const QuoteActionCpp action = step_fn(k, q_clips, prev_fb, matured_buf);
+    const QuoteActionCpp action = step_fn(k, whole_clips(pos), prev_fb, matured_buf);
 
     // 4. Execution over (dec_ts[k], dec_ts[k+1]]
     const int64_t act_ts_k = std::min(ts_k + cfg.latency_ms, end_ts);
@@ -833,41 +897,22 @@ ReplayOutput run_replay_core(
           std::upper_bound(t_ts + i_start, t_ts + i_end, act_ts_k) - t_ts);
     }
 
-    const double min_sell_k = fwd_min_sell[k];
-    const double max_buy_k = fwd_max_buy[k];
-
-    bool step_filled_bid = false;
-    bool step_filled_ask = false;
-    bool step_bid_pickoff = false;
-    bool step_ask_pickoff = false;
+    const int64_t q_start = cur_dec_q_ub;
+    const int64_t q_act = aq_pos + 1;
+    cur_dec_q_ub = (k + 1 < n_steps)
+                       ? advance_upper_bound(q_ts, nq, cur_dec_q_ub, dec_ts[k + 1])
+                       : nq;
+    const int64_t q_end = cur_dec_q_ub;
 
     // Phase A: Latency vulnerability window (dec_ts[k], act_ts[k]] on OLD quotes
-    if (has_lat && i_act > i_start) {
-      if (active_bid.active && min_sell_k <= active_bid.price + kPriceEps) {
-        if (q_clips < qmax) {
-          const auto [hit, fts] = check_resting_fills(
-              active_bid, i_start, i_act, t_ts, t_px, t_qty, t_side);
-          if (hit) {
-            book_fill(fts, 1, active_bid.price, true, true, active_bid.depth_bps);
-            active_bid.active = false;
-            step_filled_bid = true;
-            step_bid_pickoff = true;
-          }
-        }
-      }
-      if (active_ask.active && max_buy_k >= active_ask.price - kPriceEps) {
-        if (q_clips > -qmax) {
-          const auto [hit, fts] = check_resting_fills(
-              active_ask, i_start, i_act, t_ts, t_px, t_qty, t_side);
-          if (hit) {
-            book_fill(fts, -1, active_ask.price, true, true, active_ask.depth_bps);
-            active_ask.active = false;
-            step_filled_ask = true;
-            step_ask_pickoff = true;
-          }
-        }
-      }
+    bool step_bid_pickoff = false;
+    bool step_ask_pickoff = false;
+    if (has_lat) {
+      step_bid_pickoff = work_order(active_bid, i_start, i_act, q_start, q_act, true);
+      step_ask_pickoff = work_order(active_ask, i_start, i_act, q_start, q_act, true);
     }
+    bool step_filled_bid = step_bid_pickoff;
+    bool step_filled_ask = step_ask_pickoff;
 
     // Phase B: Activation at act_ts[k]
     const double act_b = q_bp[aq_pos];
@@ -878,18 +923,20 @@ ReplayOutput run_replay_core(
 
     if (action.taker_clips != 0) {
       const int tk_side = (action.taker_clips > 0) ? 1 : -1;
-      if (-qmax <= q_clips + tk_side && q_clips + tk_side <= qmax) {
+      const double after = pos + static_cast<double>(tk_side);
+      if (-qmax_d <= after && after <= qmax_d) {
         const double tk_px = (tk_side > 0) ? act_a : act_b;
-        book_fill(act_ts_k, tk_side, tk_px, false, false, 0.0);
+        book_fill(act_ts_k, tk_side, tk_px, false, false, 0.0, 1.0);
       }
     }
 
-    // Update resting bid
+    // Update resting bid: at most one clip, and never past the inventory limit
+    const double bid_room = std::min(1.0, qmax_d - pos);
     RestingOrder new_bid;
     bool sub_bid = false;
     double bid_depth_bps = 0.0;
     if (action.bid_clips > 0 && action.has_bid && std::isfinite(action.bid_px) &&
-        q_clips < qmax) {
+        bid_room > kClipEps) {
       const double p_b = round_price_to_tick(action.bid_px, tick, 1);
       if (cfg.gtx_post_only && p_b >= act_a - kPriceEps) {
         ++gtx_rejects;
@@ -897,7 +944,8 @@ ReplayOutput run_replay_core(
         sub_bid = true;
         ++submitted_sides;
         bid_depth_bps = std::max(0.0, 1e4 * (act_mid - p_b) / act_mid);
-        if (active_bid.active && std::abs(active_bid.price - p_b) <= kPriceEps) {
+        if (active_bid.active && active_bid.remaining > 0.0 &&
+            std::abs(active_bid.price - p_b) <= kPriceEps) {
           new_bid = RestingOrder{
               true,
               1,
@@ -905,29 +953,31 @@ ReplayOutput run_replay_core(
               bid_depth_bps,
               active_bid.queue_ahead,
               active_bid.require_strict_through,
+              std::min(active_bid.remaining, bid_room),
           };
         } else if (!conservative) {
-          new_bid = RestingOrder{true, 1, p_b, bid_depth_bps, 0.0, false};
+          new_bid = RestingOrder{true, 1, p_b, bid_depth_bps, 0.0, false, bid_room};
         } else if (p_b > act_b + kPriceEps) {
-          new_bid = RestingOrder{true, 1, p_b, bid_depth_bps, 0.0, false};
+          new_bid = RestingOrder{true, 1, p_b, bid_depth_bps, 0.0, false, bid_room};
         } else if (std::abs(p_b - act_b) <= kPriceEps) {
-          new_bid =
-              RestingOrder{true, 1, p_b, bid_depth_bps, act_bq * q_keep_frac, false};
+          new_bid = RestingOrder{
+              true, 1, p_b, bid_depth_bps, act_bq * q_keep_frac, false, bid_room};
         } else {
           const auto [q_ah, req_str] = l2_queue_at_price(tape, aq_pos, 1, p_b);
-          new_bid =
-              RestingOrder{true, 1, p_b, bid_depth_bps, q_ah * q_keep_frac, req_str};
+          new_bid = RestingOrder{
+              true, 1, p_b, bid_depth_bps, q_ah * q_keep_frac, req_str, bid_room};
         }
       }
     }
     active_bid = new_bid;
 
-    // Update resting ask
+    // Update resting ask: at most one clip, and never past the inventory limit
+    const double ask_room = std::min(1.0, qmax_d + pos);
     RestingOrder new_ask;
     bool sub_ask = false;
     double ask_depth_bps = 0.0;
     if (action.ask_clips > 0 && action.has_ask && std::isfinite(action.ask_px) &&
-        q_clips > -qmax) {
+        ask_room > kClipEps) {
       const double p_a = round_price_to_tick(action.ask_px, tick, -1);
       if (cfg.gtx_post_only && p_a <= act_b + kPriceEps) {
         ++gtx_rejects;
@@ -935,7 +985,8 @@ ReplayOutput run_replay_core(
         sub_ask = true;
         ++submitted_sides;
         ask_depth_bps = std::max(0.0, 1e4 * (p_a - act_mid) / act_mid);
-        if (active_ask.active && std::abs(active_ask.price - p_a) <= kPriceEps) {
+        if (active_ask.active && active_ask.remaining > 0.0 &&
+            std::abs(active_ask.price - p_a) <= kPriceEps) {
           new_ask = RestingOrder{
               true,
               -1,
@@ -943,47 +994,30 @@ ReplayOutput run_replay_core(
               ask_depth_bps,
               active_ask.queue_ahead,
               active_ask.require_strict_through,
+              std::min(active_ask.remaining, ask_room),
           };
         } else if (!conservative) {
-          new_ask = RestingOrder{true, -1, p_a, ask_depth_bps, 0.0, false};
+          new_ask = RestingOrder{true, -1, p_a, ask_depth_bps, 0.0, false, ask_room};
         } else if (p_a < act_a - kPriceEps) {
-          new_ask = RestingOrder{true, -1, p_a, ask_depth_bps, 0.0, false};
+          new_ask = RestingOrder{true, -1, p_a, ask_depth_bps, 0.0, false, ask_room};
         } else if (std::abs(p_a - act_a) <= kPriceEps) {
-          new_ask =
-              RestingOrder{true, -1, p_a, ask_depth_bps, act_aq * q_keep_frac, false};
+          new_ask = RestingOrder{
+              true, -1, p_a, ask_depth_bps, act_aq * q_keep_frac, false, ask_room};
         } else {
           const auto [q_ah, req_str] = l2_queue_at_price(tape, aq_pos, -1, p_a);
-          new_ask =
-              RestingOrder{true, -1, p_a, ask_depth_bps, q_ah * q_keep_frac, req_str};
+          new_ask = RestingOrder{
+              true, -1, p_a, ask_depth_bps, q_ah * q_keep_frac, req_str, ask_room};
         }
       }
     }
     active_ask = new_ask;
 
     // Phase C: Active quoting window (act_ts[k], dec_ts[k+1]]
-    if (i_end > i_act) {
-      if (active_bid.active && min_sell_k <= active_bid.price + kPriceEps) {
-        if (q_clips < qmax) {
-          const auto [hit, fts] = check_resting_fills(
-              active_bid, i_act, i_end, t_ts, t_px, t_qty, t_side);
-          if (hit) {
-            book_fill(fts, 1, active_bid.price, true, false, active_bid.depth_bps);
-            active_bid.active = false;
-            step_filled_bid = true;
-          }
-        }
-      }
-      if (active_ask.active && max_buy_k >= active_ask.price - kPriceEps) {
-        if (q_clips > -qmax) {
-          const auto [hit, fts] = check_resting_fills(
-              active_ask, i_act, i_end, t_ts, t_px, t_qty, t_side);
-          if (hit) {
-            book_fill(fts, -1, active_ask.price, true, false, active_ask.depth_bps);
-            active_ask.active = false;
-            step_filled_ask = true;
-          }
-        }
-      }
+    if (work_order(active_bid, i_act, i_end, q_act, q_end, false)) {
+      step_filled_bid = true;
+    }
+    if (work_order(active_ask, i_act, i_end, q_act, q_end, false)) {
+      step_filled_ask = true;
     }
 
     prev_fb = FeedbackCpp{
@@ -1002,14 +1036,14 @@ ReplayOutput run_replay_core(
   const double end_b = q_bp[nq - 1];
   const double end_a = q_ap[nq - 1];
   const double end_mid = 0.5 * (end_b + end_a);
-  const double q_term_qty = static_cast<double>(q_clips) * clip_qty;
+  const double q_term_qty = pos * clip_qty;
 
   double liq_cost_usd = 0.0;
-  if (q_clips > 0) {
+  if (pos > 0.0) {
     const double liq_spread = q_term_qty * (end_mid - end_b);
     const double liq_fee = q_term_qty * end_b * taker_fee_rate;
     liq_cost_usd = liq_spread + liq_fee;
-  } else if (q_clips < 0) {
+  } else if (pos < 0.0) {
     const double abs_q_qty = std::abs(q_term_qty);
     const double liq_spread = abs_q_qty * (end_a - end_mid);
     const double liq_fee = abs_q_qty * end_a * taker_fee_rate;
@@ -1034,17 +1068,13 @@ ReplayOutput run_replay_core(
   }
 
   std::vector<double> mk_sums(n_h, 0.0);
-  std::vector<int64_t> mk_cnts(n_h, 0);
+  double mk_wts = 0.0;
   std::array<std::vector<double>, 3> mk_depth_sums = {
       std::vector<double>(n_h, 0.0),
       std::vector<double>(n_h, 0.0),
       std::vector<double>(n_h, 0.0),
   };
-  std::array<std::vector<int64_t>, 3> mk_depth_cnts = {
-      std::vector<int64_t>(n_h, 0),
-      std::vector<int64_t>(n_h, 0),
-      std::vector<int64_t>(n_h, 0),
-  };
+  std::array<double, 3> mk_depth_wts{};
 
   ReplayOutput out;
   if (cfg.record_fills) {
@@ -1057,6 +1087,10 @@ ReplayOutput run_replay_core(
     const double dq = static_cast<double>(f.side) * f.qty;
     const int bucket = (f.depth_bps < 1.0) ? 0 : ((f.depth_bps < 3.0) ? 1 : 2);
     double m_star = f.mid_at_fill;
+    if (f.is_maker) {
+      mk_wts += f.clips;
+      mk_depth_wts[bucket] += f.clips;
+    }
 
     for (std::size_t hi = 0; hi < n_h; ++hi) {
       const int64_t target_ts = std::min(f.ts_ms + cfg.horizons_ms[hi], end_ts);
@@ -1083,10 +1117,8 @@ ReplayOutput run_replay_core(
         out.fill_markouts[fi * n_h + hi] = mk_val;
       }
       if (f.is_maker) {
-        mk_sums[hi] += mk_val;
-        ++mk_cnts[hi];
-        mk_depth_sums[bucket][hi] += mk_val;
-        ++mk_depth_cnts[bucket][hi];
+        mk_sums[hi] += f.clips * mk_val;
+        mk_depth_sums[bucket][hi] += f.clips * mk_val;
       }
     }
 
@@ -1106,13 +1138,13 @@ ReplayOutput run_replay_core(
 
   const double day_scale = 1e4 / capital_usd;
   const double not_scale = (traded_notional > 0.0) ? (1e4 / traded_notional) : 0.0;
-  const int64_t total_fills = maker_fills + taker_fills;
+  const double total_clips = maker_clips + taker_clips_done;
   const double mean_abs_inv = inv_abs_sum / static_cast<double>(n_steps);
   const double duration_s =
       static_cast<double>(n_steps) * (static_cast<double>(cfg.decision_interval_ms) / 1000.0);
   const double avg_hold_s =
-      (total_fills > 0)
-          ? ((mean_abs_inv * duration_s) / (0.5 * static_cast<double>(total_fills)))
+      (total_clips > 0.0)
+          ? ((mean_abs_inv * duration_s) / (0.5 * total_clips))
           : 0.0;
 
   out.n_steps = n_steps;
@@ -1138,31 +1170,28 @@ ReplayOutput run_replay_core(
   out.liquidation_bps_notional = liq_cost_usd * not_scale;
   out.reconciliation_error_bps_day = recon_err_usd * day_scale;
   out.maker_fills = maker_fills;
+  out.maker_clips = maker_clips;
   out.taker_fills = taker_fills;
   out.latency_pickoff_fills = pickoff_fills;
   out.submitted_sides = submitted_sides;
   out.fill_rate = (submitted_sides > 0)
-                      ? (static_cast<double>(maker_fills) /
-                         static_cast<double>(submitted_sides))
+                      ? (maker_clips / static_cast<double>(submitted_sides))
                       : 0.0;
   out.gtx_rejects = gtx_rejects;
-  out.terminal_inventory_clips = q_clips;
+  out.terminal_inventory_clips = pos;
   out.mean_abs_inventory_clips = mean_abs_inv;
   out.max_abs_inventory_clips = max_abs_inv;
   out.avg_holding_time_s = avg_hold_s;
 
   out.markout_curve.resize(n_h);
   for (std::size_t hi = 0; hi < n_h; ++hi) {
-    out.markout_curve[hi] =
-        (mk_cnts[hi] > 0) ? (mk_sums[hi] / static_cast<double>(mk_cnts[hi])) : 0.0;
+    out.markout_curve[hi] = (mk_wts > 0.0) ? (mk_sums[hi] / mk_wts) : 0.0;
   }
   for (int b = 0; b < 3; ++b) {
     out.markout_by_depth[b].resize(n_h);
     for (std::size_t hi = 0; hi < n_h; ++hi) {
       out.markout_by_depth[b][hi] =
-          (mk_depth_cnts[b][hi] > 0)
-              ? (mk_depth_sums[b][hi] / static_cast<double>(mk_depth_cnts[b][hi]))
-              : 0.0;
+          (mk_depth_wts[b] > 0.0) ? (mk_depth_sums[b][hi] / mk_depth_wts[b]) : 0.0;
     }
   }
   if (cfg.record_fills) {
@@ -1726,15 +1755,18 @@ PyObject* pack_replay_output(
   ok = ok && set_dict_double(
                  d, "reconciliation_error_bps_day", out.reconciliation_error_bps_day);
   ok = ok && set_dict_i64(d, "maker_fills", out.maker_fills);
+  ok = ok && set_dict_double(d, "maker_clips", out.maker_clips);
   ok = ok && set_dict_i64(d, "taker_fills", out.taker_fills);
   ok = ok && set_dict_i64(d, "latency_pickoff_fills", out.latency_pickoff_fills);
   ok = ok && set_dict_i64(d, "submitted_sides", out.submitted_sides);
   ok = ok && set_dict_double(d, "fill_rate", out.fill_rate);
   ok = ok && set_dict_i64(d, "gtx_rejects", out.gtx_rejects);
-  ok = ok && set_dict_i64(d, "terminal_inventory_clips", out.terminal_inventory_clips);
+  ok = ok && set_dict_double(
+                 d, "terminal_inventory_clips", out.terminal_inventory_clips);
   ok = ok && set_dict_double(
                  d, "mean_abs_inventory_clips", out.mean_abs_inventory_clips);
-  ok = ok && set_dict_i64(d, "max_abs_inventory_clips", out.max_abs_inventory_clips);
+  ok = ok && set_dict_double(
+                 d, "max_abs_inventory_clips", out.max_abs_inventory_clips);
   ok = ok && set_dict_double(d, "avg_holding_time_s", out.avg_holding_time_s);
 
   if (!ok) {
@@ -2575,7 +2607,7 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
   if (!PyArg_ParseTuple(o_out, "OOOO", &o_tinv, &o_tmtm, &o_beliefs, &o_frec_cls)) {
     return nullptr;
   }
-  BufferView<int16_t> trace_inv_v;
+  BufferView<double> trace_inv_v;
   BufferView<double> trace_mtm_v;
   BufferView<double> beliefs_v;
   if (o_tinv != Py_None && o_tmtm != Py_None) {
@@ -3012,7 +3044,7 @@ static PyObject* py_replay_precomputed_quotes_raw(PyObject* self, PyObject* args
   if (!PyArg_ParseTuple(o_out, "OOO", &o_tinv, &o_tmtm, &o_frec_cls)) {
     return nullptr;
   }
-  BufferView<int16_t> trace_inv_v;
+  BufferView<double> trace_inv_v;
   BufferView<double> trace_mtm_v;
   if (o_tinv != Py_None && o_tmtm != Py_None) {
     if (!trace_inv_v.acquire_1d(o_tinv, true, "trace_inv", idx.n_steps))
@@ -3151,7 +3183,7 @@ static PyObject* py_replay_reservation_schedule_raw(PyObject* self, PyObject* ar
   if (!PyArg_ParseTuple(o_out, "OOO", &o_tinv, &o_tmtm, &o_frec_cls)) {
     return nullptr;
   }
-  BufferView<int16_t> trace_inv_v;
+  BufferView<double> trace_inv_v;
   BufferView<double> trace_mtm_v;
   if (o_tinv != Py_None && o_tmtm != Py_None) {
     if (!trace_inv_v.acquire_1d(o_tinv, true, "trace_inv", idx.n_steps))

@@ -236,14 +236,15 @@ def _raw_dict_to_result(
         liquidation_bps_notional=float(raw["liquidation_bps_notional"]),
         reconciliation_error_bps_day=float(raw["reconciliation_error_bps_day"]),
         maker_fills=int(raw["maker_fills"]),
+        maker_clips=float(raw["maker_clips"]),
         taker_fills=int(raw["taker_fills"]),
         latency_pickoff_fills=int(raw["latency_pickoff_fills"]),
         submitted_sides=int(raw["submitted_sides"]),
         fill_rate=float(raw["fill_rate"]),
         gtx_rejects=int(raw["gtx_rejects"]),
-        terminal_inventory_clips=int(raw["terminal_inventory_clips"]),
+        terminal_inventory_clips=float(raw["terminal_inventory_clips"]),
         mean_abs_inventory_clips=float(raw["mean_abs_inventory_clips"]),
-        max_abs_inventory_clips=int(raw["max_abs_inventory_clips"]),
+        max_abs_inventory_clips=float(raw["max_abs_inventory_clips"]),
         avg_holding_time_s=float(raw["avg_holding_time_s"]),
         markout_curve_bps=raw["markout_curve_bps"],
         markout_by_depth_bps=raw["markout_by_depth_bps"],
@@ -482,7 +483,7 @@ def replay_strategy_cpp(
         else None
     )
 
-    trace_inv = np.empty(n_steps, dtype=np.int16) if cfg.record_trace else None
+    trace_inv = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
     trace_mtm = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
     beliefs_arr = (
         np.empty((n_steps, 3), dtype=np.float64)
@@ -566,7 +567,7 @@ def replay_precomputed_quotes_cpp(
         else None
     )
 
-    trace_inv = np.empty(n_steps, dtype=np.int16) if cfg.record_trace else None
+    trace_inv = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
     trace_mtm = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
 
     raw = ext.replay_precomputed_quotes_raw(
@@ -623,7 +624,7 @@ def replay_reservation_schedule_cpp(
         else None
     )
 
-    trace_inv = np.empty(n_steps, dtype=np.int16) if cfg.record_trace else None
+    trace_inv = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
     trace_mtm = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
 
     raw = ext.replay_reservation_schedule_raw(

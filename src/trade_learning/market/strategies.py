@@ -487,6 +487,7 @@ def build_strategy_ladder(
     params: StrategyParams | None = None,
     dt_s: float = 1.0,
     record_hmm_beliefs: bool = False,
+    m2_calibration: MarketCalibration | None = None,
 ) -> list[
     StaticTouchStrategy
     | AvellanedaStoikovStrategy
@@ -494,7 +495,11 @@ def build_strategy_ladder(
     | AdaptiveEWMACarteaJaimungalStrategy
     | BayesianHMMCarteaJaimungalStrategy
 ]:
-    """Instantiate the complete 6-strategy matched comparison ladder."""
+    """Instantiate the complete 6-strategy matched comparison ladder.
+
+    ``m2_calibration`` differs from ``calibration`` only in the likelihood of
+    private fills and markouts (see ``fit_private_likelihood``).
+    """
     p = params or StrategyParams()
     return [
         StaticTouchStrategy(offset_bps=0.0),
@@ -509,7 +514,7 @@ def build_strategy_ladder(
             record_beliefs=record_hmm_beliefs,
         ),
         BayesianHMMCarteaJaimungalStrategy(
-            calibration,
+            m2_calibration or calibration,
             use_private_feedback=True,
             params=p,
             dt_s=dt_s,
@@ -799,6 +804,7 @@ def build_extended_strategy_ladder(
     alpha_params: AlphaStrategyParams | None = None,
     dt_s: float = 1.0,
     record_hmm_beliefs: bool = False,
+    m2_calibration: MarketCalibration | None = None,
 ) -> list[
     StaticTouchStrategy
     | AvellanedaStoikovStrategy
@@ -817,6 +823,7 @@ def build_extended_strategy_ladder(
             params=p,
             dt_s=dt_s,
             record_hmm_beliefs=record_hmm_beliefs,
+            m2_calibration=m2_calibration,
         )
     )
     return [

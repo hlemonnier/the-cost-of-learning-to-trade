@@ -152,7 +152,7 @@ class StrategySummary:
     total_pickoff_fills: int
     mean_fill_rate: float
     mean_abs_inventory_clips: float
-    max_abs_inventory_clips: int
+    max_abs_inventory_clips: float
     mean_holding_time_s: float
     max_reconciliation_err_bps_day: float
     markout_curve_bps: dict[int, float]
@@ -247,20 +247,21 @@ def summarize_strategy_results(
     if not maker_split_known:
         breakeven_mk_bps = float("nan")
 
-    # Fill-weighted markout curve across all days
+    # Filled-size-weighted markout curve across all days
     horizons = res_list[0].config.markout_horizons_ms
     mk_curve: dict[int, float] = {}
     for h in horizons:
         num = 0.0
-        den = 0
+        den = 0.0
         for r in res_list:
-            if r.maker_fills > 0:
-                num += r.markout_curve_bps[h] * r.maker_fills
-                den += r.maker_fills
-        mk_curve[h] = num / den if den > 0 else 0.0
+            if r.maker_clips > 0.0:
+                num += r.markout_curve_bps[h] * r.maker_clips
+                den += r.maker_clips
+        mk_curve[h] = num / den if den > 0.0 else 0.0
 
     tot_sub = sum(r.submitted_sides for r in res_list)
     tot_mk_fills = sum(r.maker_fills for r in res_list)
+    tot_mk_clips = sum(r.maker_clips for r in res_list)
 
     return StrategySummary(
         scope=scope,
@@ -286,7 +287,7 @@ def summarize_strategy_results(
         total_maker_fills=tot_mk_fills,
         total_taker_fills=sum(r.taker_fills for r in res_list),
         total_pickoff_fills=sum(r.latency_pickoff_fills for r in res_list),
-        mean_fill_rate=(tot_mk_fills / tot_sub) if tot_sub > 0 else 0.0,
+        mean_fill_rate=(tot_mk_clips / tot_sub) if tot_sub > 0 else 0.0,
         mean_abs_inventory_clips=float(
             np.mean([r.mean_abs_inventory_clips for r in res_list])
         ),
@@ -297,6 +298,43 @@ def summarize_strategy_results(
         ),
         markout_curve_bps=mk_curve,
     )
+
+
+def turnover_edge_split(
+    results_a: Iterable[ReplayResult], results_b: Iterable[ReplayResult]
+) -> dict[str, float]:
+    """Split the mean daily PnL gap ``a - b`` into a turnover and an edge effect.
+
+    Per symbol, with edge ``e`` in bps per traded notional and daily turnover
+    ``n`` in multiples of capital::
+
+        e_a n_a - e_b n_b = e_b (n_a - n_b) + (e_a - e_b) n_a
+
+    A strategy that loses money per trade improves its daily PnL just by trading
+    less; only the second term says it trades better.
+    """
+    map_a = {(r.symbol, r.date): r for r in results_a}
+    map_b = {(r.symbol, r.date): r for r in results_b}
+    if set(map_a) != set(map_b) or not map_a:
+        raise ValueError("turnover_edge_split needs the same non-empty (symbol, date) keys")
+    turnover = edge = 0.0
+    symbols = sorted({sym for sym, _ in map_a})
+    for sym in symbols:
+        stats = []
+        for m in (map_a, map_b):
+            rows = [r for (s, _), r in m.items() if s == sym]
+            notional = sum(r.traded_notional_usd for r in rows)
+            pnl = sum(r.net_pnl_usd for r in rows)
+            stats.append(
+                (
+                    1e4 * pnl / notional if notional > 0.0 else 0.0,
+                    notional / sum(r.capital_usd for r in rows),
+                )
+            )
+        (e_a, n_a), (e_b, n_b) = stats
+        turnover += e_b * (n_a - n_b) / len(symbols)
+        edge += (e_a - e_b) * n_a / len(symbols)
+    return {"turnover_effect_bps_day": turnover, "edge_effect_bps_day": edge}
 
 
 def paired_strategy_contrast(

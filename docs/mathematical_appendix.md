@@ -132,11 +132,11 @@ The matched **no-information-value (`noinfo`) planning recursion** $\widetilde{V
 
 ### 2.3 Proposition 2 (Convexity and Nonnegative Value of Information)
 
-*For every $m \ge 0$ and $(q, x)$, $b \mapsto V_m(q, x, b)$ is convex on $[0, 1]$ and satisfies $V_m(q, x, b) \ge \widetilde{V}_m(q, x, b)$.*
+*For every $m \ge 0$ and $(q, x)$, $b \mapsto V_m(q, x, b)$ is convex on $[0, 1]$. Under symmetric flow it also satisfies $V_m(q, x, b) \ge \widetilde{V}_m(q, x, b)$.*
 
 *Proof.* Every fixed history-dependent policy $\pi$ has expected objective $J_m^\pi(q, x, b) = (1 - b) J_m^\pi(q, x, H=-1) + b J_m^\pi(q, x, H=+1)$, which is affine in $b$. Taking the pointwise supremum over all admissible policies establishes convexity of $V_m(q, x, \cdot)$.
 
-For dominance, induct on $m$ (with $V_0 = \widetilde{V}_0$). Under Proposition 1 and (5), $\mathbb{E}[\Psi(B) \mid F = f, x, a] = \Psi(\mathbb{E}[B \mid F = f, x, a]) = \Psi(b)$ for every fill realization $f$. By convexity of $V_{m-1}(q', x', \cdot)$ and Jensen's inequality conditional on $F = f$,
+For dominance under symmetric flow, induct on $m$ (with $V_0 = \widetilde{V}_0$). Under Proposition 1 and (5), $\mathbb{E}[\Psi(B) \mid F = f, x, a] = \Psi(\mathbb{E}[B \mid F = f, x, a]) = \Psi(b)$ for every fill realization $f$. By convexity of $V_{m-1}(q', x', \cdot)$ and Jensen's inequality conditional on $F = f$,
 
 $$
 \mathbb{E}\!\left[V_{m-1}\!\big(q', x', \Psi(B)\big) \mid F = f\right] \ge V_{m-1}\!\big(q', x', \Psi(b)\big) \ge \widetilde{V}_{m-1}\!\big(q', x', \Psi(b)\big),
@@ -144,6 +144,8 @@ $$
 $$
 
 where the second inequality uses the induction hypothesis. Averaging over $(F, X')$ and taking $\max_{a \in \mathcal{A}(q)}$ gives $V_m \ge \widetilde{V}_m$. $\square$
+
+**Benign–toxic flow.** The dominance step does not carry over. When $\rho_t \in \{0, +\theta\}$, the probability that both sides fill depends on $\rho_t^2$, so a two-sided fill vector is itself informative and $\mathbb{E}[B \mid F = f, x, a] \neq b$ in general. There $\widetilde{V}_m$ is only a planning heuristic, not a proven lower bound. Active control still does at least as well as the deployed `noinfo` policy in both modes, because $V_m$ is a supremum over all admissible policies.
 
 **Important operational distinction.** The deployed `noinfo` baseline executes actions from the $\widetilde{V}_m$ policy table while still updating its online belief $b_t$ via (3) after every realized step. Consequently its realized objective strictly exceeds its offline planning value $\widetilde{V}_T$ and must be evaluated directly against active control.
 

@@ -30,7 +30,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-BINANCE_VISION_UM_BASE = "https://data.binance.vision/data/futures/um/daily"
+# The bucket behind this host serves the same files and checksums, for networks
+# that refuse data.binance.vision:
+#   https://s3-ap-northeast-1.amazonaws.com/data.binance.vision/data/futures/um/daily
+BINANCE_VISION_UM_BASE = os.environ.get(
+    "TCLT_BINANCE_UM_BASE", "https://data.binance.vision/data/futures/um/daily"
+)
 TARDIS_PUBLIC_BASE = "https://datasets.tardis.dev/v1"
 CACHE_SCHEMA_VERSION = "v1"
 
@@ -271,13 +276,12 @@ def download_binance_um_archive(
                 f"Malformed checksum file from {checksum_url}"
             )
 
-    if dest.exists():
-        actual_sha = _sha256_file(dest)
-        if expected_sha is not None and actual_sha != expected_sha:
-            dest.unlink(missing_ok=True)
-            _download_file(url, dest)
-            actual_sha = _sha256_file(dest)
-    else:
+    if not dest.exists():
+        _download_file(url, dest)
+    actual_sha = _sha256_file(dest)
+    if expected_sha is not None and actual_sha != expected_sha:
+        # A stale or truncated file: large transfers can end early without an error
+        dest.unlink(missing_ok=True)
         _download_file(url, dest)
         actual_sha = _sha256_file(dest)
 
