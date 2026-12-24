@@ -8,11 +8,12 @@ the analytic proof and is not a certified interval-arithmetic calculation.
 from __future__ import annotations
 
 from functools import lru_cache
+import itertools
 import math
 
 import numpy as np
 from scipy.integrate import quad
-from scipy.special import expit, log_ndtr, ndtr, ndtri, roots_hermitenorm
+from scipy.special import expit, log_ndtr, logit, ndtr, ndtri, roots_hermitenorm
 
 from .model import ACTIONS, CP, CT, DEPTH, H, SIGMA, fill_probability
 
@@ -308,6 +309,64 @@ def channel_capacity(theta: float, action: int = 4, quadrature_points: int = 161
     return max(0.0, mi)
 
 
+def _switching_check(theta: float, kappa: float, horizon: int) -> None:
+    _theta_check(theta)
+    if theta == 0.0:
+        raise ValueError("theta must be strictly positive for regime switching regret")
+    if not np.isfinite(kappa) or not 0.0 < kappa < 0.5:
+        raise ValueError("kappa must lie strictly in (0, 0.5)")
+    if isinstance(horizon, (bool, np.bool_)) or not isinstance(horizon, (int, np.integer)) or horizon < 1:
+        raise ValueError("horizon must be a positive integer")
+
+
+def reset_model_regret(
+    theta: float = .35,
+    kappa: float = .02,
+    horizon: int = 300,
+    belief_points: int = 321,
+    quadrature_points: int = 81,
+) -> float:
+    """Optimal partial-information regret in the reset model of switching_regret_bound.
+
+    Dynamic programming over b = P(H=+1) at fixed x=0, starting from b=1/2, on
+    a Chebyshev-Lobatto grid with Gauss-Hermite return quadrature. The value
+    function is convex in b, so linear interpolation overstates value and
+    understates regret. Quadrature error has no fixed sign. This is a numerical
+    approximation, not a certificate.
+    """
+    _switching_check(theta, kappa, horizon)
+    if belief_points < 3 or quadrature_points < 1:
+        raise ValueError("Need at least 3 belief points and 1 quadrature point")
+    beliefs = 0.5 * (1.0 - np.cos(np.pi * np.arange(belief_points) / (belief_points - 1)))
+    nodes, weights = roots_hermitenorm(quadrature_points)
+    weights = weights / _SQRT_TWO_PI
+    rows = action_table(theta)
+    r_bad = np.array([row["reward_bad"] for row in rows])
+    r_good = np.array([row["reward_good"] for row in rows])
+    prior = beliefs[:, None]
+    shape = (belief_points, quadrature_points)
+    source = np.broadcast_to(np.arange(belief_points)[:, None], shape)
+    kernels = np.zeros((len(rows), belief_points, belief_points))
+    for action, row in enumerate(rows):
+        # Market orders and abstention submit no passive side, so they reveal nothing.
+        depths = (row["bid_depth"], row["ask_depth"]) if row["sides"] else (-1, -1)
+        for fills in itertools.product(*[(0, 1) if depth >= 0 else (-1,) for depth in depths]):
+            log_bad, log_good = (conditional_log_likelihood(theta, h, 0, nodes, depths, fills) for h in (1, -1))
+            mass = (prior * np.exp(log_bad) + (1.0 - prior) * np.exp(log_good)) * weights
+            posterior = expit(logit(prior) + log_bad - log_good)
+            target = kappa + (1.0 - 2.0 * kappa) * posterior
+            high = np.clip(np.searchsorted(beliefs, target, side="right"), 1, belief_points - 1)
+            upper = (target - beliefs[high - 1]) / (beliefs[high] - beliefs[high - 1])
+            np.add.at(kernels[action], (source, high - 1), mass * (1.0 - upper))
+            np.add.at(kernels[action], (source, high), mass * upper)
+    rewards = beliefs * r_bad[:, None] + (1.0 - beliefs) * r_good[:, None]
+    value = np.zeros(belief_points)
+    for _ in range(int(horizon)):
+        value = np.max(rewards + kernels @ value, axis=0)
+    full_information = horizon * 0.5 * (np.max(r_bad) + np.max(r_good))
+    return float(full_information - np.interp(0.5, beliefs, value))
+
+
 def switching_regret_bound(theta: float = .35, kappa: float = .02, horizon: int = 300) -> dict:
     """Non-asymptotic switching-regime Bayesian regret lower bound against full information.
 
@@ -321,13 +380,7 @@ def switching_regret_bound(theta: float = .35, kappa: float = .02, horizon: int 
          I(H_t; O_t | F_t, A_t=a) <= b_t * D_a <= (b_t * Delta_+(a)) / eta,
          implying R_T >= eta * T * I_bar alongside R_T >= gamma * T * h_2^{-1}(u*(kappa, I_bar)).
     """
-    _theta_check(theta)
-    if theta == 0.0:
-        raise ValueError("theta must be strictly positive for regime switching regret")
-    if not np.isfinite(kappa) or not 0.0 < kappa < 0.5:
-        raise ValueError("kappa must lie strictly in (0, 0.5)")
-    if isinstance(horizon, (bool, np.bool_)) or not isinstance(horizon, (int, np.integer)) or horizon < 1:
-        raise ValueError("horizon must be a positive integer")
+    _switching_check(theta, kappa, horizon)
     horizon = int(horizon)
     rows = action_table(theta)
     r_bad = np.array([row["reward_bad"] for row in rows], dtype=float)

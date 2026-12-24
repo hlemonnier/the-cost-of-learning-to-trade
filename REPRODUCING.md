@@ -114,6 +114,8 @@ python verification/verify_control.py --quick --output outputs/reproduction/redu
 python verification/verify_numerical_contract.py --out outputs/reproduction/numerical_contract
 ```
 
+`verify_theory.py` also recomputes the published switching bounds against reset-model regret, on the standard and refined grids, and writes `reset_model_bounds.json`.
+
 To run a full nine-environment synthetic campaign:
 
 ```bash

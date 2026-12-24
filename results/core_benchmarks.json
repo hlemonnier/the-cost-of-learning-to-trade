@@ -130,7 +130,10 @@
       "tightness_ratio": 0.2154,
       "max_channel_capacity": 0.07216,
       "minimum_cost_per_nat": 0.18288,
-      "concave_regret_slope": 0.05845
+      "concave_regret_slope": 0.05845,
+      "reset_model_dp_regret": 2.189453,
+      "reset_model_dp_regret_refined": 2.193109,
+      "reset_model_tightness_ratio": 0.182599
     },
     {
       "theta": 0.35,
@@ -143,7 +146,10 @@
       "tightness_ratio": 0.4277,
       "max_channel_capacity": 0.07216,
       "minimum_cost_per_nat": 0.18288,
-      "concave_regret_slope": 0.05845
+      "concave_regret_slope": 0.05845,
+      "reset_model_dp_regret": 5.328949,
+      "reset_model_dp_regret_refined": 5.330046,
+      "reset_model_tightness_ratio": 0.363246
     },
     {
       "theta": 0.35,
@@ -156,7 +162,10 @@
       "tightness_ratio": 0.6831,
       "max_channel_capacity": 0.07216,
       "minimum_cost_per_nat": 0.18288,
-      "concave_regret_slope": 0.05845
+      "concave_regret_slope": 0.05845,
+      "reset_model_dp_regret": 7.698296,
+      "reset_model_dp_regret_refined": 7.698638,
+      "reset_model_tightness_ratio": 0.597303
     },
     {
       "theta": 0.5,
@@ -169,7 +178,10 @@
       "tightness_ratio": 0.1681,
       "max_channel_capacity": 0.14054,
       "minimum_cost_per_nat": 0.12537,
-      "concave_regret_slope": 0.09406
+      "concave_regret_slope": 0.09406,
+      "reset_model_dp_regret": 2.262008,
+      "reset_model_dp_regret_refined": 2.264849,
+      "reset_model_tightness_ratio": 0.147246
     },
     {
       "theta": 0.5,
@@ -182,7 +194,10 @@
       "tightness_ratio": 0.3416,
       "max_channel_capacity": 0.14054,
       "minimum_cost_per_nat": 0.12537,
-      "concave_regret_slope": 0.09406
+      "concave_regret_slope": 0.09406,
+      "reset_model_dp_regret": 6.310775,
+      "reset_model_dp_regret_refined": 6.312618,
+      "reset_model_tightness_ratio": 0.299983
     },
     {
       "theta": 0.5,
@@ -195,7 +210,10 @@
       "tightness_ratio": 0.5477,
       "max_channel_capacity": 0.14054,
       "minimum_cost_per_nat": 0.12537,
-      "concave_regret_slope": 0.09406
+      "concave_regret_slope": 0.09406,
+      "reset_model_dp_regret": 10.831336,
+      "reset_model_dp_regret_refined": 10.831985,
+      "reset_model_tightness_ratio": 0.486159
     },
     {
       "theta": 0.65,
@@ -208,7 +226,10 @@
       "tightness_ratio": 0.1302,
       "max_channel_capacity": 0.22818,
       "minimum_cost_per_nat": 0.08383,
-      "concave_regret_slope": 0.12962
+      "concave_regret_slope": 0.12962,
+      "reset_model_dp_regret": 2.244845,
+      "reset_model_dp_regret_refined": 2.247531,
+      "reset_model_tightness_ratio": 0.114908
     },
     {
       "theta": 0.65,
@@ -221,7 +242,10 @@
       "tightness_ratio": 0.273,
       "max_channel_capacity": 0.22818,
       "minimum_cost_per_nat": 0.08383,
-      "concave_regret_slope": 0.12962
+      "concave_regret_slope": 0.12962,
+      "reset_model_dp_regret": 6.742274,
+      "reset_model_dp_regret_refined": 6.742491,
+      "reset_model_tightness_ratio": 0.242535
     },
     {
       "theta": 0.65,
@@ -234,9 +258,20 @@
       "tightness_ratio": 0.4548,
       "max_channel_capacity": 0.22818,
       "minimum_cost_per_nat": 0.08383,
-      "concave_regret_slope": 0.12962
+      "concave_regret_slope": 0.12962,
+      "reset_model_dp_regret": 12.976127,
+      "reset_model_dp_regret_refined": 12.97654,
+      "reset_model_tightness_ratio": 0.410823
     }
   ],
+  "theory_switching_bounds_protocol": {
+    "reset_model": "trade_learning.theory.reset_model_regret",
+    "belief_grid": "chebyshev_lobatto",
+    "belief_points": 321,
+    "quadrature_points": 81,
+    "refined_belief_points": 1281,
+    "refined_quadrature_points": 161
+  },
   "variance_reduction": {
     "theta0.35_kappa0.02_T30_Q4_N2000": {
       "exact_dp_v_active": 1.065009,

@@ -30,7 +30,7 @@
 
 Every passive quote alters inventory and reveals information about adverse selection in the order flow. This project quantifies the exact economic value of execution feedback across three layers:
 
-1. **Theory & Fast Switching-Regime DP (`src/trade_learning/`).** Non-asymptotic switching-regime regret lower bounds via Mrs. Gerber's Lemma (**13.0%–68.3%** of full-model exact DP regret at $\theta \in \{0.35, 0.50, 0.65\}$), a **7.5× faster / 4.0× smaller** Chebyshev-Lobatto + turnpike Bellman solver, Rao-Blackwellized evaluation (**9.4×** variance reduction), and stress-resilient adaptive filtering.
+1. **Theory & Fast Switching-Regime DP (`src/trade_learning/`).** Non-asymptotic switching-regime regret lower bounds via Mrs. Gerber's Lemma (**11.5%–59.7%** of the reset model's DP regret at $\theta \in \{0.35, 0.50, 0.65\}$), a **7.5× faster / 4.0× smaller** Chebyshev-Lobatto + turnpike Bellman solver, Rao-Blackwellized evaluation (**9.4×** variance reduction), and stress-resilient adaptive filtering.
 2. **Bayes-Adaptive Phase Boundary (`src/trade_learning/bayes_adaptive/`).** A compact `int8` joint-belief DP solver (**91×–130×** smaller than dense float64 Q-tables) mapping 20 regimes across symmetric and benign-vs-toxic flows—pinpointing exactly when Bayes-adaptive control beats Q-MDP by **30%–40%** of uncertainty cost versus when Q-MDP is within **0.01%–0.4%** of optimal.
 3. **Real-Market LOB Microstructure, C++20 Replay Engine & Breakeven Frontier (`src/trade_learning/market/`).** A zero-dependency ISO **C++20** LOB replay & HMM engine (**`0.0` bit-exact parity** vs. pure Python, **48.6×–100.6×** L1 and **60.7×–123.2×** L2 speedup, **206M+ events/s**, graceful Python fallback) driving a strictly causal, SHA-256-verified **40-day / 120-asset-day** Binance USDT-M study (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, Aug–Sep 2023) + **6 Tardis 5-level L2 days** (Q1 2024) and a **192-cell breakeven frontier** (`max_recon_err <= 1.70e-10 bps/day`).
 
@@ -70,7 +70,7 @@ Contiguous 40-day / 120-asset-day Binance Vision USDT-M dataset (`2023-08-08..20
 | Bellman solver `(0.65, 0.002, T=300)` | Uniform `B=1281, Q=161` (`30.43s`, `1.22 GB`) | Chebyshev `B=321, Q=81` (`4.08s`, `306 MB`) | **7.5× faster, 4.0× smaller**, error `+0.000905` (< U641) |
 | Flow symmetry ablation `(0.65, 0.002)` | Symmetric $\rho\in\{\pm\theta\}$: `+5.864` | Benign–toxic $\rho\in\{0,+\theta\}$: `+0.988` | **5.9× contraction** (`+3.407 -> 0.000` at $\kappa=0.02$) |
 | Lightweight exploration vs active DP | Zero-exploration `noinfo` | `belief_ucb` (`c=0.5`) on 0.39s `noinfo` table | Captures **79.3%–92.6%** of active DP's gain |
-| Switching-regime lower bound ($\kappa>0$) | Stationary reset bound only | Mrs. Gerber + MI fixed-point bound | **13.0%–68.3%** of full-model DP regret at $\theta \in \{0.35, 0.50, 0.65\}$ |
+| Switching-regime lower bound ($\kappa>0$) | Stationary reset bound only | Mrs. Gerber + MI fixed-point bound | **11.5%–59.7%** of reset-model DP regret at $\theta \in \{0.35, 0.50, 0.65\}$ |
 | `fixed_duration` stress adaptation | Frozen pilot `active`: `7.42` / `14.23` | `uniform_kappa`: `10.37` / `18.18` | **`+2.95` / `+3.95`** (beats `independent` `8.26` / `8.14`) |
 
 ### 3. Bayes-Adaptive Phase Boundary (`results/bayes_adaptive/`)

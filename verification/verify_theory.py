@@ -3,9 +3,10 @@
 Run from repository root:
     python verification/verify_theory.py --output outputs/reproduction/theory
 
-Produces verification.json, constants.json, actions.csv, and
-identification.json. Independent quadrature evaluates the full
-selected-feedback experiment across all fill subsets.
+Produces verification.json, constants.json, actions.csv, identification.json,
+and reset_model_bounds.json. Independent quadrature evaluates the full
+selected-feedback experiment across all fill subsets. The published switching
+bounds are recomputed against reset-model regret on two grids.
 """
 from __future__ import annotations
 
@@ -25,7 +26,9 @@ from trade_learning.theory import (
     action_table,
     conditional_log_likelihood,
     reduction_constants,
+    reset_model_regret,
     simulate_identification,
+    switching_regret_bound,
 )
 
 
@@ -101,6 +104,29 @@ def raw_action_experiments(theta: float, samples: int, seed: int) -> list[dict]:
                 cash -= (1 if aid == 9 else -1) * 1000.0 + .027
             pnl = cash + inventory * (1000.0 + .30 * z) - .027 * np.abs(inventory)
             result.append({"regime": regime, "action": aid, "mean": float(np.mean(pnl)), "se": float(np.std(pnl, ddof=1) / np.sqrt(samples))})
+    return result
+
+
+def published_switching_bounds() -> list[dict]:
+    """Recompute the curated bound, reset-model regret and grid error for every cell."""
+    evidence = json.loads((ROOT / "results/core_benchmarks.json").read_text(encoding="utf-8"))
+    protocol = evidence["theory_switching_bounds_protocol"]
+    result = []
+    for row in evidence["theory_switching_bounds"]:
+        cell = (row["theta"], row["kappa"], row["horizon"])
+        bound = switching_regret_bound(*cell)["regret_lower_bound"]
+        regret = reset_model_regret(*cell, protocol["belief_points"], protocol["quadrature_points"])
+        refined = reset_model_regret(*cell, protocol["refined_belief_points"], protocol["refined_quadrature_points"])
+        assert 0 < bound <= regret and bound <= refined, (cell, bound, regret, refined)
+        assert abs(row["regret_lower_bound"] - bound) < 6e-6, cell
+        assert abs(row["reset_model_dp_regret"] - regret) < 6e-7, cell
+        assert abs(row["reset_model_dp_regret_refined"] - refined) < 6e-7, cell
+        assert abs(row["reset_model_tightness_ratio"] - bound / regret) < 6e-7, cell
+        result.append({
+            "theta": cell[0], "kappa": cell[1], "horizon": cell[2], "regret_lower_bound": bound,
+            "reset_model_dp_regret": regret, "reset_model_dp_regret_refined": refined,
+            "tightness_ratio": bound / regret, "tightness_ratio_refined": bound / refined,
+        })
     return result
 
 
@@ -194,6 +220,14 @@ def main() -> None:
             assert abs(env["mean_pnl"] + env["expected_regret_from_counts"]) < 6.5 * env["pnl_martingale_se"] + 1e-12
     checks["adaptive_identification"] = True
 
+    bounds = published_switching_bounds()
+    checks["published_reset_model_bounds"] = {
+        "cells": len(bounds),
+        "tightness_range": [min(b["tightness_ratio"] for b in bounds), max(b["tightness_ratio"] for b in bounds)],
+        "maximum_refinement_shift": max(abs(b["tightness_ratio"] - b["tightness_ratio_refined"]) for b in bounds),
+    }
+
+    write_json(args.output / "reset_model_bounds.json", bounds)
     write_json(args.output / "constants.json", constants)
     write_json(args.output / "identification.json", identification)
     with (args.output / "actions.csv").open("w", newline="") as fp:

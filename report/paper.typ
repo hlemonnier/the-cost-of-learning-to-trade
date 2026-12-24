@@ -183,7 +183,7 @@
       *Symmetric adverse-selection models overstate active exploration by $approx$#core.flow_ratio.* Under symmetric flow ($rho_t in {-theta, +theta}$), anti-informed counterparties in $H = -1$ create an artificial windfall ($+7.5 times$ spread), inflating `active` $minus$ `noinfo` to #core.sym_002_diff at $(0.65, 0.002)$. Realistic *benign-vs-toxic* flow ($rho_t in {0, +theta}$) contracts this gap *#core.flow_ratio* (#core.sym_002_diff $->$ #core.bt_002_diff, and #core.sym_020_diff $->$ #core.bt_020_diff at $kappa = 0.02$). Lightweight `belief_ucb` recovers *#core.ucb_pct_65–#core.ucb_pct_35* of active DP's gain without solving a POMDP.
     ],
     [
-      *Tight switching-regime bounds, #core.solver_speedup faster solvers, and stress-resilient filtering.* A Mrs. Gerber + mutual-information fixed-point lower bound for the reset switching model equals *#core.tight_min–#core.tight_max* of full-model exact DP partial-information regret at $theta in {$#core.bounds_theta$}$. Chebyshev-Lobatto belief grids with scalar `noinfo` cut solver runtime *#core.solver_speedup* (#core.solver_ref_time $->$ #core.solver_cheb_time) and RAM *#core.solver_mem_ratio* (#core.solver_ref_ram $->$ #core.solver_cheb_ram) with lower error (#core.solver_cheb_err vs #core.solver_u641_err). Posterior tempering boosts `fixed_duration` stress objective by *#core.stress_gain_lo to #core.stress_gain_hi*.
+      *Switching-regime bounds, #core.solver_speedup faster solvers, and stress-resilient filtering.* A Mrs. Gerber + mutual-information fixed-point lower bound for the reset switching model equals *#core.tight_min–#core.tight_max* of that model's DP partial-information regret at $theta in {$#core.bounds_theta$}$. Chebyshev-Lobatto belief grids with scalar `noinfo` cut solver runtime *#core.solver_speedup* (#core.solver_ref_time $->$ #core.solver_cheb_time) and RAM *#core.solver_mem_ratio* (#core.solver_ref_ram $->$ #core.solver_cheb_ram) with lower error (#core.solver_cheb_err vs #core.solver_u641_err). Posterior tempering boosts `fixed_duration` stress objective by *#core.stress_gain_lo to #core.stress_gain_hi*.
     ],
     [
       *Bayes-adaptive control exhibits a sharp two-condition phase boundary.* Compact `int8` policies (*#bayes.ratio_bayes–#bayes.ratio_nf smaller* than dense `float64` Q-tables) and Rao-Blackwellized evaluation (*#bayes.mc_vr_bw–#bayes.mc_vr_kb variance reduction*) reconcile the baseline at *#bayes.ba_minus_wq* exact DP (*#bayes.hedge_share* hedging, *#bayes.active_share* active learning). Across #bayes.n_regimes_total regimes, Bayes-adaptive planning beats Q-MDP materially only under both an *observability conflict* and *sufficient horizon*—reaching *#bayes.peak_sym_ba_wq* (*#bayes.peak_sym_pct* uncertainty cost recovered) and *#bayes.bt_t30_ba_wq*–*#bayes.bt_t60_ba_wq* (*#bayes.bt_t30_pct* recovered) under benign-toxic toxicity uncertainty.
@@ -282,13 +282,13 @@ Extending the stationary one-step reset bound (`0.4846` expected regret at $delt
 
 $ R_T >= max(R_T^"track", min_(overline(I) in [0, C_max]) max(eta T overline(I), gamma T h_2^(-1)(u^*(kappa, overline(I))))). $
 
-At $theta in {$#core.bounds_theta$}$ (Table 4), this closed-form bound equals *#core.tight_min–#core.tight_max* of the full model's exact DP partial-information regret ($V^"full" - V^"active"$). The bound is proven for the reset switching model at $X = 0$. The ratio compares two models and is not a certified bound on full-model regret (`docs/mathematical_appendix.md` §4).
+At $theta in {$#core.bounds_theta$}$ (Table 4), this closed-form bound equals *#core.tight_min–#core.tight_max* of the DP partial-information regret of the reset switching model at $X = 0$, for which it is proven. It is not a bound on the regret of the full model with signal and inventory dynamics (`docs/mathematical_appendix.md` §4).
 
 #qtable(
-  caption: [Table 4: Non-Asymptotic Switching-Regime Regret Lower Bound vs. Exact DP Regret ($T = 300, Q_max = 5$).],
+  caption: [Table 4: Non-Asymptotic Switching-Regime Regret Lower Bound vs. Reset-Model DP Regret ($T = 300$).],
   columns: (auto, auto, 1fr, 1fr, 1fr, 1fr, auto),
   align: (right, right, right, right, right, right, right),
-  header: ([$theta$], [$kappa$], [Tracking LB], [Trade-off LB], [Combined LB], [Exact DP Regret], [Tightness]),
+  header: ([$theta$], [$kappa$], [Tracking LB], [Trade-off LB], [Combined LB], [Reset-Model DP], [Tightness]),
   rows: core.bounds_rows.map(r => (
     hl: r.highlight,
     cells: (r.theta, r.kappa, r.tracking, r.tradeoff, strong(r.combined), r.dp, strong(r.tight)),
