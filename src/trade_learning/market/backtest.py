@@ -41,7 +41,9 @@ from .metrics import (
     paired_strategy_contrast,
     summarize_strategy_results,
 )
+from .private_feedback import fit_private_likelihood
 from .replay import (
+    FillModel,
     ReplayConfig,
     ReplayIndex,
     ReplayResult,
@@ -78,12 +80,42 @@ def _load_tardis_worker(args: tuple[str, str, str, int]) -> tuple[str, str, dict
     return symbol, date, dict(tape.provenance)
 
 
+def _private_likelihood_worker(
+    args: tuple[
+        str,
+        tuple[str, ...],
+        str,
+        int,
+        MarketCalibration,
+        FillModel,
+        StrategyParams,
+        int,
+    ],
+) -> tuple[tuple[str, FillModel], MarketCalibration]:
+    """Fit M2's private likelihood for one (symbol, fill model) on Train days."""
+    symbol, dates, cache_dir, grid_ms, cal, fill_model, params, latency_ms = args
+    indices = [
+        build_replay_index(
+            load_binance_um_day(
+                symbol, d, cache_dir=cache_dir, quote_grid_ms=grid_ms
+            ),
+            1_000,
+        )
+        for d in dates
+    ]
+    fitted = fit_private_likelihood(
+        indices, cal, fill_model=fill_model, params=params, latency_ms=latency_ms
+    )
+    return (symbol, fill_model), fitted
+
+
 def _replay_day_worker(
     args: tuple[
         str,
         str,
         str,
         str,
+        MarketCalibration,
         MarketCalibration,
         StrategyParams,
         ReplayConfig,
@@ -98,6 +130,7 @@ def _replay_day_worker(
         date,
         cache_dir,
         cal,
+        m2_cal,
         strat_params,
         cfg,
         strat_names,
@@ -113,7 +146,10 @@ def _replay_day_worker(
         )
     idx = build_replay_index(tape, cfg.decision_interval_ms)
     ladder = build_strategy_ladder(
-        cal, params=strat_params, dt_s=cfg.decision_interval_ms / 1_000.0
+        cal,
+        params=strat_params,
+        dt_s=cfg.decision_interval_ms / 1_000.0,
+        m2_calibration=m2_cal,
     )
     wanted = set(strat_names)
     rows: list[dict[str, object]] = []
@@ -163,6 +199,7 @@ def _result_to_compact_dict(res: ReplayResult) -> dict[str, object]:
         "fees_bps_notional": res.fees_bps_notional,
         "liquidation_bps_notional": res.liquidation_bps_notional,
         "maker_fills": res.maker_fills,
+        "maker_clips": res.maker_clips,
         "taker_fills": res.taker_fills,
         "latency_pickoff_fills": res.latency_pickoff_fills,
         "submitted_sides": res.submitted_sides,
@@ -216,14 +253,15 @@ def _compact_rows_to_results(
                 liquidation_bps_notional=float(r["liquidation_bps_notional"]),
                 reconciliation_error_bps_day=float(r["reconciliation_error_bps_day"]),
                 maker_fills=int(r["maker_fills"]),
+                maker_clips=float(r["maker_clips"]),
                 taker_fills=int(r["taker_fills"]),
                 latency_pickoff_fills=int(r["latency_pickoff_fills"]),
                 submitted_sides=int(r["submitted_sides"]),
                 fill_rate=float(r["fill_rate"]),
                 gtx_rejects=int(r["gtx_rejects"]),
-                terminal_inventory_clips=int(r["terminal_inventory_clips"]),
+                terminal_inventory_clips=float(r["terminal_inventory_clips"]),
                 mean_abs_inventory_clips=float(r["mean_abs_inventory_clips"]),
-                max_abs_inventory_clips=int(r["max_abs_inventory_clips"]),
+                max_abs_inventory_clips=float(r["max_abs_inventory_clips"]),
                 avg_holding_time_s=float(r["avg_holding_time_s"]),
                 markout_curve_bps=mk_curve,
                 markout_by_depth_bps={},
@@ -338,6 +376,22 @@ def _calibration_to_dict(cal: MarketCalibration) -> dict[str, object]:
             "regime_private_mk1s_std_bps": h.regime_private_mk1s_std_bps.tolist(),
         },
     }
+
+
+def _private_likelihoods_to_dict(
+    m2_calibrations: dict[tuple[str, FillModel], MarketCalibration],
+) -> dict[str, dict[str, object]]:
+    """Serialize the private likelihood of M2 per symbol and fill model."""
+    out: dict[str, dict[str, object]] = defaultdict(dict)
+    for (sym, fill_model), cal in m2_calibrations.items():
+        h = cal.hmm
+        out[sym][fill_model] = {
+            "regime_A_per_s": h.regime_A_per_s.tolist(),
+            "regime_kappa_per_bps": h.regime_kappa_per_bps.tolist(),
+            "regime_private_mk1s_mean_bps": h.regime_private_mk1s_mean_bps.tolist(),
+            "regime_private_mk1s_std_bps": h.regime_private_mk1s_std_bps.tolist(),
+        }
+    return dict(out)
 
 
 def generate_figures(
@@ -679,6 +733,7 @@ def _build_intraday_case_study(
     symbol: str,
     date: str,
     cal: MarketCalibration,
+    m2_cal: MarketCalibration,
     strat_params: StrategyParams,
     cfg: ReplayConfig,
     cache_dir: str | Path,
@@ -704,6 +759,7 @@ def _build_intraday_case_study(
         params=strat_params,
         dt_s=cfg.decision_interval_ms / 1_000.0,
         record_hmm_beliefs=True,
+        m2_calibration=m2_cal,
     )
     keep = {
         "B1_AvellanedaStoikov",
@@ -760,6 +816,7 @@ def run_study(
     taker_fee_bps: float = 2.5,
     base_latency_ms: int = 50,
     run_figures: bool = True,
+    include_l2: bool = True,
 ) -> dict[str, object]:
     """Execute the full or smoke walk-forward microstructure study.
 
@@ -786,6 +843,9 @@ def run_study(
         latency_grid = LATENCY_SWEEP_MS
     else:
         raise ValueError(f"Unsupported mode {mode!r}; expected 'smoke' or 'full'")
+
+    if not include_l2:
+        splits["tardis_l2"] = []
 
     # 1. Parallel SHA-256 verified downloads for Binance UM Futures & Tardis L2
     all_bn_dates = sorted(set(splits["train"] + splits["val"] + splits["oos"]))
@@ -884,6 +944,29 @@ def run_study(
         flush=True,
     )
 
+    # 3b. M2's private likelihood, fitted on the fills M1 gets over Train days
+    m2_jobs = [
+        (
+            sym,
+            tuple(splits["train"]),
+            cache_str,
+            quote_grid_ms,
+            calibrations[sym],
+            fill_model,
+            frozen_params,
+            base_latency_ms,
+        )
+        for sym in symbols
+        for fill_model in ("conservative", "optimistic")
+    ]
+    with ProcessPoolExecutor(max_workers=max_replay_workers) as pool:
+        m2_calibrations = dict(pool.map(_private_likelihood_worker, m2_jobs))
+    print(
+        f"[market]   private likelihood of M2 fitted "
+        f"({time.perf_counter() - t_start:.1f}s)",
+        flush=True,
+    )
+
     # 4. Walk-forward OOS evaluation (conservative + optimistic) in parallel
     oos_cons_jobs = [
         (
@@ -892,6 +975,7 @@ def run_study(
             d,
             cache_str,
             calibrations[sym],
+            m2_calibrations[sym, "conservative"],
             frozen_params,
             base_cfg,
             STRATEGY_ORDER,
@@ -907,6 +991,7 @@ def run_study(
             d,
             cache_str,
             calibrations[sym],
+            m2_calibrations[sym, "optimistic"],
             frozen_params,
             opt_cfg,
             STRATEGY_ORDER,
@@ -941,6 +1026,7 @@ def run_study(
                         d,
                         cache_str,
                         calibrations[sym],
+                        m2_calibrations[sym, "conservative"],
                         frozen_params,
                         l_cfg,
                         lat_strats,
@@ -955,6 +1041,7 @@ def run_study(
             d,
             cache_str,
             calibrations[sym],
+            m2_calibrations[sym, "conservative"],
             frozen_params,
             base_cfg,
             STRATEGY_ORDER,
@@ -970,6 +1057,7 @@ def run_study(
             d,
             cache_str,
             calibrations[sym],
+            m2_calibrations[sym, "optimistic"],
             frozen_params,
             opt_cfg,
             STRATEGY_ORDER,
@@ -1144,9 +1232,10 @@ def run_study(
     pd.DataFrame(oos_opt_rows).to_csv(
         out_path / "oos_daily_optimistic.csv", index=False
     )
-    pd.DataFrame(tardis_cons_rows + tardis_opt_rows).to_csv(
-        out_path / "tardis_l2_validation.csv", index=False
-    )
+    if include_l2:
+        pd.DataFrame(tardis_cons_rows + tardis_opt_rows).to_csv(
+            out_path / "tardis_l2_validation.csv", index=False
+        )
     pd.DataFrame(lat_summary_rows).to_csv(
         out_path / "latency_sensitivity.csv", index=False
     )
@@ -1170,6 +1259,7 @@ def run_study(
                 "BTCUSDT",
                 "2023-08-17",
                 calibrations["BTCUSDT"],
+                m2_calibrations["BTCUSDT", "conservative"],
                 frozen_params,
                 base_cfg,
                 cache_dir=cache_str,
@@ -1180,6 +1270,7 @@ def run_study(
                 symbols[0],
                 splits["oos"][0],
                 calibrations[symbols[0]],
+                m2_calibrations[symbols[0], "conservative"],
                 frozen_params,
                 base_cfg,
                 cache_dir=cache_str,
@@ -1215,6 +1306,7 @@ def run_study(
         "max_reconciliation_error_bps_day": max_recon_err,
         "depth_grid_bps": list(DEPTH_GRID_BPS),
         "calibrations": {s: _calibration_to_dict(c) for s, c in calibrations.items()},
+        "m2_private_likelihood": _private_likelihoods_to_dict(m2_calibrations),
         "portfolio_oos_conservative": [asdict(s) for s in port_cons_summaries],
         "portfolio_oos_optimistic": [asdict(s) for s in port_opt_summaries],
         "by_symbol_oos_conservative": {
@@ -1247,6 +1339,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--maker-fee-bps", type=float, default=0.0)
     parser.add_argument("--taker-fee-bps", type=float, default=2.5)
     parser.add_argument("--no-figures", action="store_true")
+    parser.add_argument(
+        "--skip-l2",
+        action="store_true",
+        help="Skip the Tardis L2 days (no access to datasets.tardis.dev needed)",
+    )
     args = parser.parse_args(argv)
 
     res = run_study(
@@ -1259,6 +1356,7 @@ def main(argv: list[str] | None = None) -> int:
         maker_fee_bps=args.maker_fee_bps,
         taker_fee_bps=args.taker_fee_bps,
         run_figures=not args.no_figures,
+        include_l2=not args.skip_l2,
     )
     print(
         f"Completed market study ({res['mode']}) in {res['elapsed_seconds']}s | "

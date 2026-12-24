@@ -675,13 +675,23 @@ def _parity_cache(
     return None
 
 
+# The published study no longer replays L2 days, so their expected data is kept here.
+_TARDIS_L2_PROVENANCE = {
+    "BTCUSDT_2024-01-01": {
+        "book_snapshot_5_sha256": "e777c8ffecb6106aa029be30b4606fdc7409863e6f34b677d550b5855aa289ab",
+        "book_snapshot_5_retained_rows": 781_141,
+        "trades_sha256": "8387c9d605f986bb6bde754735f5f9c2440ec76908f0d143af1b9282cefe981a",
+        "trades_coalesced_rows": 956_566,
+    },
+}
+
+
 def _check_market_day(tape: DayTape, date: str, *, l2: bool = False) -> None:
-    """Match the study's raw archive hashes and the parsed event counts."""
+    """Match the raw archive hashes and the parsed event counts."""
     assert (tape.symbol, tape.date, tape.has_l2) == ("BTCUSDT", date, l2)
     summary = REPO_ROOT / "results" / "market" / "summary.json"
-    provenance = json.loads(summary.read_text(encoding="utf-8"))["provenance"]
-    source = "tardis_l2" if l2 else "binance_um"
-    expected = provenance[source][f"BTCUSDT_{date}"]
+    published = json.loads(summary.read_text(encoding="utf-8"))["provenance"]["binance_um"]
+    expected = (_TARDIS_L2_PROVENANCE if l2 else published)[f"BTCUSDT_{date}"]
     quotes, trades = ("book_snapshot_5", "trades") if l2 else ("bookTicker", "aggTrades")
     for stream in (quotes, trades):
         key = f"{stream}_sha256"

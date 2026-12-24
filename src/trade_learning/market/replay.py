@@ -6,9 +6,13 @@ tick-by-tick L1/L2 quote and signed-trade tapes with:
     and own-fill markout feedback matures strictly after ``t_fill + delta_ms``.
   * Explicit order/cancel latency: stale resting quotes remain live and
     vulnerable to toxic pick-off during ``(t_k, t_k + latency_ms]``.
-  * Two fill bounds: ``conservative`` (strict back-of-queue volume depletion at
-    touch + strict price trade-through for deeper quotes, or exact L2 queue
-    when available) vs. ``optimistic`` (front-of-queue upper bound).
+  * Volume-limited fills: a print never fills more than its own size, so an
+    order can fill in parts and inventory is fractional in clips.
+  * Crossed-quote fills: an order cannot outlive the opposite best quote moving
+    through its price, with or without a print.
+  * Two fill bounds: ``conservative`` (joins the back of the displayed queue, and
+    also fills when the opposite quote only reaches its price) vs. ``optimistic``
+    (front of queue at every price).
   * Exact algebraic PnL waterfall reconciliation to floating-point precision:
     ``Net PnL = Spread Capture + Markout + Residual Inventory Drift - Fees - Liq``.
 """
@@ -27,6 +31,10 @@ from .data import DayTape
 
 FillModel = Literal["conservative", "optimistic"]
 Backend = Literal["auto", "cpp", "python"]
+
+# Price comparison tolerance, and the size in clips below which a remainder is zero.
+_PX_EPS = 1e-12
+_CLIP_EPS = 1e-9
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +93,7 @@ class MarketSnapshot:
     vol_imbalance: float
     sweep_intensity_ticks: float
     public_1s_impact_bps: float
-    inventory_clips: int
+    inventory_clips: int  # position rounded to whole clips, halves away from zero
     max_inventory_clips: int
     clip_qty: float
     time_remaining_frac: float
@@ -148,11 +156,12 @@ class _RestingOrder:
     depth_bps: float
     queue_ahead: float
     require_strict_through: bool
+    remaining: float  # unfilled size in clips
 
 
 @dataclass(frozen=True, slots=True)
 class FillRecord:
-    """Immutable record of a single executed fill (maker or taker)."""
+    """Immutable record of one execution (maker or taker), possibly a partial fill."""
 
     ts_ms: int
     side: int
@@ -418,15 +427,16 @@ class ReplayResult:
     liquidation_bps_notional: float
     reconciliation_error_bps_day: float
     # Execution & risk diagnostics
-    maker_fills: int
+    maker_fills: int  # executions, counting each partial fill
+    maker_clips: float  # filled maker size in clips
     taker_fills: int
     latency_pickoff_fills: int
     submitted_sides: int
-    fill_rate: float
+    fill_rate: float  # maker_clips / submitted_sides
     gtx_rejects: int
-    terminal_inventory_clips: int
+    terminal_inventory_clips: float
     mean_abs_inventory_clips: float
-    max_abs_inventory_clips: int
+    max_abs_inventory_clips: float
     avg_holding_time_s: float
     markout_curve_bps: dict[int, float]
     markout_by_depth_bps: dict[str, dict[int, float]]
@@ -457,51 +467,83 @@ def _l2_queue_at_price(
     return 0.0, True
 
 
-def _check_resting_fills(
-    order: _RestingOrder,
-    t_start_idx: int,
-    t_end_idx: int,
-    trade_ts: list[int],
-    trade_px: list[float],
-    trade_qty: list[float],
-    trade_side: list[int],
-) -> tuple[bool, int]:
-    """Scan millisecond trades in ``[t_start_idx, t_end_idx)`` for an order fill.
+def _whole_clips(position: float) -> int:
+    """Round a fractional position to whole clips, halves away from zero."""
+    whole = math.floor(abs(position) + 0.5)
+    return whole if position >= 0.0 else -whole
 
-    Mutates ``order.queue_ahead`` in place if partial queue depletion occurs.
-    Returns ``(filled, fill_ts_ms)``.
+
+def _scan_resting_order(
+    order: _RestingOrder,
+    trades: tuple[list[int], list[float], list[float], list[int]],
+    t_lo: int,
+    t_hi: int,
+    quotes: tuple[list[int], list[float], list[float], list[float]],
+    q_lo: int,
+    q_hi: int,
+    clip_qty: float,
+    conservative: bool,
+) -> list[tuple[int, float]]:
+    """Walk one order through the trades and quotes of a window, in time order.
+
+    ``quotes`` holds ``(ts, own_px, own_qty, opp_px)`` seen from the order's side.
+    At equal timestamps trades come first, since quote updates trail the prints
+    that cause them. Mutates ``order`` and returns ``(fill_ts_ms, clips)`` pairs.
+
+    Rules:
+      * A print through the order's price, or at its price once the queue ahead is
+        exhausted, fills at most its own size.
+      * The opposite best quote moving through the price fills the remainder: a
+        live order would have traded. When it only reaches the price, the seller
+        may have been post-only, so just the conservative bound fills.
+      * Conservative queue: size ahead never exceeds the size displayed at the
+        price while it is the touch, and is zero once the level has emptied.
     """
+    t_ts, t_px, t_qty, t_side = trades
+    q_ts, own_px, own_qty, opp_px = quotes
     side = order.side
     px = order.price
-    strict = order.require_strict_through
-    opp_side = -side
-    if side > 0:
-        px_lo = px - 1e-12
-        px_hi = px + 1e-12
-        for j in range(t_start_idx, t_end_idx):
-            if trade_side[j] != opp_side:
+    out: list[tuple[int, float]] = []
+    i, j = t_lo, q_lo
+    while order.remaining > 0.0 and (i < t_hi or j < q_hi):
+        if i < t_hi and (j >= q_hi or t_ts[i] <= q_ts[j]):
+            if t_side[i] != -side:
+                i += 1
                 continue
-            tp = trade_px[j]
-            if tp < px_lo:
-                return True, trade_ts[j]
-            if not strict and tp <= px_hi:
-                order.queue_ahead -= trade_qty[j]
-                if order.queue_ahead <= 0.0:
-                    return True, trade_ts[j]
-    else:
-        px_hi = px + 1e-12
-        px_lo = px - 1e-12
-        for j in range(t_start_idx, t_end_idx):
-            if trade_side[j] != opp_side:
-                continue
-            tp = trade_px[j]
-            if tp > px_hi:
-                return True, trade_ts[j]
-            if not strict and tp >= px_lo:
-                order.queue_ahead -= trade_qty[j]
-                if order.queue_ahead <= 0.0:
-                    return True, trade_ts[j]
-    return False, 0
+            gap = side * (t_px[i] - px)  # negative: traded through the order
+            avail = 0.0
+            if gap < -_PX_EPS:
+                avail = t_qty[i]
+            elif gap <= _PX_EPS and not order.require_strict_through:
+                order.queue_ahead -= t_qty[i]
+                if order.queue_ahead < 0.0:
+                    avail = -order.queue_ahead
+                    order.queue_ahead = 0.0
+            if avail > 0.0:
+                clips = avail / clip_qty
+                if order.remaining - clips <= _CLIP_EPS:
+                    clips = order.remaining
+                order.remaining -= clips
+                out.append((t_ts[i], clips))
+            i += 1
+        else:
+            cross = side * (opp_px[j] - px)
+            if cross < -_PX_EPS or (conservative and cross <= _PX_EPS):
+                out.append((q_ts[j], order.remaining))
+                order.remaining = 0.0
+            elif conservative:
+                gap = side * (own_px[j] - px)
+                if gap < -_PX_EPS:
+                    order.queue_ahead = 0.0
+                    order.require_strict_through = False
+                elif gap <= _PX_EPS:
+                    if order.require_strict_through:
+                        order.queue_ahead = own_qty[j]
+                        order.require_strict_through = False
+                    elif own_qty[j] < order.queue_ahead:
+                        order.queue_ahead = own_qty[j]
+            j += 1
+    return out
 
 
 def run_replay(
@@ -569,19 +611,30 @@ def run_replay(
     t_px_l: list[float] = t_px.tolist()
     t_qty_l: list[float] = t_qty.tolist()
     t_side_l: list[int] = t_side.tolist()
+    trades_l = (t_ts_l, t_px_l, t_qty_l, t_side_l)
+    q_ts_l: list[int] = q_ts.tolist()
+    q_bp_l: list[float] = q_bp.tolist()
+    q_ap_l: list[float] = q_ap.tolist()
+    bid_quotes = (q_ts_l, q_bp_l, q_bq.tolist(), q_ap_l)
+    ask_quotes = (q_ts_l, q_ap_l, q_aq.tolist(), q_bp_l)
 
     act_ts = np.minimum(index.decision_ts + cfg.latency_ms, int(q_ts[-1]))
     act_q_idx = np.clip(
         np.searchsorted(q_ts, act_ts, side="right") - 1, 0, len(q_ts) - 1
     )
     act_tr_idx = np.searchsorted(t_ts, act_ts, side="right")
+    # Quotes seen by decision_ts[k], and by the end of step k
+    dec_q_end = np.searchsorted(q_ts, index.decision_ts, side="right")
+    step_q_end = np.append(dec_q_end[1:], len(q_ts))
 
     # Accounting state (use exact cash_flows list + math.fsum at finalization
     # to eliminate floating-point drift across ~10^5 intraday fills)
     cash_flows: list[float] = []
     running_cash_usd = 0.0
-    q_clips = 0
+    pos = 0.0  # signed position in clips
     traded_notional = 0.0
+    maker_clips = 0.0
+    taker_clips_done = 0.0
     maker_fills = 0
     taker_fills = 0
     pickoff_fills = 0
@@ -595,10 +648,12 @@ def run_replay(
     # time. Exact timestamp ties keep booking order: bid before ask.
     # (mature_ts_ms, fill_ts_ms, side, depth_bps, fill_mid, is_pickoff)
     pending_mk: deque[tuple[int, int, int, float, float, bool]] = deque()
-    raw_fills: list[tuple[int, int, float, float, float, float, bool, bool, float]] = []
+    raw_fills: list[
+        tuple[int, int, float, float, float, float, bool, bool, float, float]
+    ] = []
 
     inv_abs_sum = 0.0
-    max_abs_inv = 0
+    max_abs_inv = 0.0
     prev_feedback = PrivateExecutionFeedback(
         submitted_bid=False,
         submitted_ask=False,
@@ -611,7 +666,7 @@ def run_replay(
         matured_markouts=(),
     )
 
-    trace_inv = np.empty(n_steps, dtype=np.int16) if cfg.record_trace else None
+    trace_inv = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
     trace_mtm = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
 
     dec_ts = index.decision_ts
@@ -631,8 +686,6 @@ def run_replay(
     vi_arr = index.vol_imbalance
     sw_arr = index.sweep_intensity_ticks
     imp_arr = index.public_1s_impact_bps
-    fwd_min_sell = index._fwd_min_sell_px
-    fwd_max_buy = index._fwd_max_buy_px
     fwd_tr_s = index._fwd_tr_start
     fwd_tr_e = index._fwd_tr_end
 
@@ -652,21 +705,28 @@ def run_replay(
         is_maker: bool,
         is_pickoff: bool,
         depth_bps: float,
+        clips: float,
     ) -> None:
-        nonlocal running_cash_usd, q_clips, traded_notional
+        nonlocal running_cash_usd, pos, traded_notional
         nonlocal maker_fills, taker_fills, pickoff_fills
-        qty = clip_qty
+        nonlocal maker_clips, taker_clips_done
+        qty = clip_qty * clips
         fee_rate = maker_fee_rate if is_maker else taker_fee_rate
         fee_usd = qty * fill_px * fee_rate
         cf = -(side * qty * fill_px + fee_usd)
         cash_flows.append(cf)
         running_cash_usd += cf
-        q_clips += side
+        pos += side * clips
+        whole = _whole_clips(pos)
+        if abs(pos - whole) <= _CLIP_EPS:
+            pos = float(whole)
         traded_notional += qty * fill_px
         if is_maker:
             maker_fills += 1
+            maker_clips += clips
         else:
             taker_fills += 1
+            taker_clips_done += clips
         if is_pickoff:
             pickoff_fills += 1
         # Use strictly pre-trade quote midpoint (quote_ts_ms < fill_ts) so
@@ -685,17 +745,41 @@ def run_replay(
                 is_maker,
                 is_pickoff,
                 depth_bps,
+                clips,
             )
         )
         if is_maker:
             # The bid is checked first, so an ask booked later may have filled earlier.
             mature_ts = fill_ts + fb_mk_ms
-            pos = len(pending_mk)
-            while pos > 0 and pending_mk[pos - 1][0] > mature_ts:
-                pos -= 1
+            slot = len(pending_mk)
+            while slot > 0 and pending_mk[slot - 1][0] > mature_ts:
+                slot -= 1
             pending_mk.insert(
-                pos, (mature_ts, fill_ts, side, depth_bps, fill_mid, is_pickoff)
+                slot, (mature_ts, fill_ts, side, depth_bps, fill_mid, is_pickoff)
             )
+
+    def _work_order(
+        order: _RestingOrder | None, t_lo: int, t_hi: int, q_lo: int, q_hi: int, pickoff: bool
+    ) -> bool:
+        """Run one resting order through a window; return whether it traded."""
+        if order is None or order.remaining <= 0.0:
+            return False
+        fills = _scan_resting_order(
+            order,
+            trades_l,
+            t_lo,
+            t_hi,
+            bid_quotes if order.side > 0 else ask_quotes,
+            q_lo,
+            q_hi,
+            clip_qty,
+            conservative,
+        )
+        for fts, clips in fills:
+            _book_fill(
+                fts, order.side, order.price, True, pickoff, order.depth_bps, clips
+            )
+        return bool(fills)
 
     for k in range(n_steps):
         ts_k = int(dec_ts[k])
@@ -754,18 +838,18 @@ def run_replay(
             vol_imbalance=float(vi_arr[k]),
             sweep_intensity_ticks=float(sw_arr[k]),
             public_1s_impact_bps=float(imp_arr[k]),
-            inventory_clips=q_clips,
+            inventory_clips=_whole_clips(pos),
             max_inventory_clips=qmax,
             clip_qty=clip_qty,
             time_remaining_frac=max(0.0, (n_steps - 1 - k) * inv_n),
         )
 
-        inv_abs_sum += abs(q_clips)
-        if abs(q_clips) > max_abs_inv:
-            max_abs_inv = abs(q_clips)
+        inv_abs_sum += abs(pos)
+        if abs(pos) > max_abs_inv:
+            max_abs_inv = abs(pos)
         if trace_inv is not None and trace_mtm is not None:
-            trace_inv[k] = q_clips
-            trace_mtm[k] = running_cash_usd + q_clips * clip_qty * float(mid_arr[k])
+            trace_inv[k] = pos
+            trace_mtm[k] = running_cash_usd + pos * clip_qty * float(mid_arr[k])
 
         action = strategy.on_step(snap, fb_for_step)
 
@@ -778,40 +862,22 @@ def run_replay(
         if i_act > i_end:
             i_act = i_end
 
-        min_sell_k = float(fwd_min_sell[k])
-        max_buy_k = float(fwd_max_buy[k])
-
-        step_filled_bid = False
-        step_filled_ask = False
-        step_bid_pickoff = False
-        step_ask_pickoff = False
+        q_start = int(dec_q_end[k])
+        q_act = int(act_q_idx[k]) + 1
+        q_end = int(step_q_end[k])
 
         # Phase A: Latency vulnerability window (dec_ts[k], act_ts[k]] on OLD quotes
-        if has_lat and i_act > i_start:
-            if active_bid is not None and min_sell_k <= active_bid.price + 1e-12:
-                if q_clips < qmax:
-                    hit, fts = _check_resting_fills(
-                        active_bid, i_start, i_act, t_ts_l, t_px_l, t_qty_l, t_side_l
-                    )
-                    if hit:
-                        _book_fill(
-                            fts, 1, active_bid.price, True, True, active_bid.depth_bps
-                        )
-                        active_bid = None
-                        step_filled_bid = True
-                        step_bid_pickoff = True
-            if active_ask is not None and max_buy_k >= active_ask.price - 1e-12:
-                if q_clips > -qmax:
-                    hit, fts = _check_resting_fills(
-                        active_ask, i_start, i_act, t_ts_l, t_px_l, t_qty_l, t_side_l
-                    )
-                    if hit:
-                        _book_fill(
-                            fts, -1, active_ask.price, True, True, active_ask.depth_bps
-                        )
-                        active_ask = None
-                        step_filled_ask = True
-                        step_ask_pickoff = True
+        step_bid_pickoff = False
+        step_ask_pickoff = False
+        if has_lat:
+            step_bid_pickoff = _work_order(
+                active_bid, i_start, i_act, q_start, q_act, True
+            )
+            step_ask_pickoff = _work_order(
+                active_ask, i_start, i_act, q_start, q_act, True
+            )
+        step_filled_bid = step_bid_pickoff
+        step_filled_ask = step_ask_pickoff
 
         # Phase B: Activation at act_ts[k]
         aq_pos = int(act_q_idx[k])
@@ -824,11 +890,12 @@ def run_replay(
         # Optional aggressive taker clip (e.g. emergency inventory trim)
         if action.taker_clips != 0:
             tk_side = 1 if action.taker_clips > 0 else -1
-            if -qmax <= q_clips + tk_side <= qmax:
+            if -qmax <= pos + tk_side <= qmax:
                 tk_px = act_a if tk_side > 0 else act_b
-                _book_fill(int(act_ts[k]), tk_side, tk_px, False, False, 0.0)
+                _book_fill(int(act_ts[k]), tk_side, tk_px, False, False, 0.0, 1.0)
 
-        # Update resting bid
+        # Update resting bid: at most one clip, and never past the inventory limit
+        bid_room = min(1.0, qmax - pos)
         new_bid: _RestingOrder | None = None
         sub_bid = False
         bid_depth_bps = 0.0
@@ -836,7 +903,7 @@ def run_replay(
             action.bid_clips > 0
             and action.bid_px is not None
             and np.isfinite(action.bid_px)
-            and q_clips < qmax
+            and bid_room > _CLIP_EPS
         ):
             p_b = round_price_to_tick(float(action.bid_px), tick, side=1)
             if cfg.gtx_post_only and p_b >= act_a - 1e-12:
@@ -845,7 +912,11 @@ def run_replay(
                 sub_bid = True
                 submitted_sides += 1
                 bid_depth_bps = max(0.0, 1e4 * (act_mid - p_b) / act_mid)
-                if active_bid is not None and abs(active_bid.price - p_b) <= 1e-12:
+                if (
+                    active_bid is not None
+                    and active_bid.remaining > 0.0
+                    and abs(active_bid.price - p_b) <= _PX_EPS
+                ):
                     # Preserve time priority in queue when price is unchanged
                     new_bid = _RestingOrder(
                         side=1,
@@ -853,24 +924,26 @@ def run_replay(
                         depth_bps=bid_depth_bps,
                         queue_ahead=active_bid.queue_ahead,
                         require_strict_through=active_bid.require_strict_through,
+                        remaining=min(active_bid.remaining, bid_room),
                     )
                 elif not conservative:
-                    new_bid = _RestingOrder(1, p_b, bid_depth_bps, 0.0, False)
+                    new_bid = _RestingOrder(1, p_b, bid_depth_bps, 0.0, False, bid_room)
                 else:
                     if p_b > act_b + 1e-12:
-                        new_bid = _RestingOrder(1, p_b, bid_depth_bps, 0.0, False)
+                        new_bid = _RestingOrder(1, p_b, bid_depth_bps, 0.0, False, bid_room)
                     elif abs(p_b - act_b) <= 1e-12:
                         new_bid = _RestingOrder(
-                            1, p_b, bid_depth_bps, act_bq * q_keep_frac, False
+                            1, p_b, bid_depth_bps, act_bq * q_keep_frac, False, bid_room
                         )
                     else:
                         q_ah, req_str = _l2_queue_at_price(tape, aq_pos, 1, p_b)
                         new_bid = _RestingOrder(
-                            1, p_b, bid_depth_bps, q_ah * q_keep_frac, req_str
+                            1, p_b, bid_depth_bps, q_ah * q_keep_frac, req_str, bid_room
                         )
         active_bid = new_bid
 
-        # Update resting ask
+        # Update resting ask: at most one clip, and never past the inventory limit
+        ask_room = min(1.0, qmax + pos)
         new_ask: _RestingOrder | None = None
         sub_ask = False
         ask_depth_bps = 0.0
@@ -878,7 +951,7 @@ def run_replay(
             action.ask_clips > 0
             and action.ask_px is not None
             and np.isfinite(action.ask_px)
-            and q_clips > -qmax
+            and ask_room > _CLIP_EPS
         ):
             p_a = round_price_to_tick(float(action.ask_px), tick, side=-1)
             if cfg.gtx_post_only and p_a <= act_b + 1e-12:
@@ -887,54 +960,40 @@ def run_replay(
                 sub_ask = True
                 submitted_sides += 1
                 ask_depth_bps = max(0.0, 1e4 * (p_a - act_mid) / act_mid)
-                if active_ask is not None and abs(active_ask.price - p_a) <= 1e-12:
+                if (
+                    active_ask is not None
+                    and active_ask.remaining > 0.0
+                    and abs(active_ask.price - p_a) <= _PX_EPS
+                ):
                     new_ask = _RestingOrder(
                         side=-1,
                         price=p_a,
                         depth_bps=ask_depth_bps,
                         queue_ahead=active_ask.queue_ahead,
                         require_strict_through=active_ask.require_strict_through,
+                        remaining=min(active_ask.remaining, ask_room),
                     )
                 elif not conservative:
-                    new_ask = _RestingOrder(-1, p_a, ask_depth_bps, 0.0, False)
+                    new_ask = _RestingOrder(-1, p_a, ask_depth_bps, 0.0, False, ask_room)
                 else:
                     if p_a < act_a - 1e-12:
-                        new_ask = _RestingOrder(-1, p_a, ask_depth_bps, 0.0, False)
+                        new_ask = _RestingOrder(-1, p_a, ask_depth_bps, 0.0, False, ask_room)
                     elif abs(p_a - act_a) <= 1e-12:
                         new_ask = _RestingOrder(
-                            -1, p_a, ask_depth_bps, act_aq * q_keep_frac, False
+                            -1, p_a, ask_depth_bps, act_aq * q_keep_frac, False, ask_room
                         )
                     else:
                         q_ah, req_str = _l2_queue_at_price(tape, aq_pos, -1, p_a)
                         new_ask = _RestingOrder(
-                            -1, p_a, ask_depth_bps, q_ah * q_keep_frac, req_str
+                            -1, p_a, ask_depth_bps, q_ah * q_keep_frac, req_str, ask_room
                         )
         active_ask = new_ask
 
         # Phase C: Active quoting window (act_ts[k], dec_ts[k+1]]
-        if i_end > i_act:
-            if active_bid is not None and min_sell_k <= active_bid.price + 1e-12:
-                if q_clips < qmax:
-                    hit, fts = _check_resting_fills(
-                        active_bid, i_act, i_end, t_ts_l, t_px_l, t_qty_l, t_side_l
-                    )
-                    if hit:
-                        _book_fill(
-                            fts, 1, active_bid.price, True, False, active_bid.depth_bps
-                        )
-                        active_bid = None
-                        step_filled_bid = True
-            if active_ask is not None and max_buy_k >= active_ask.price - 1e-12:
-                if q_clips > -qmax:
-                    hit, fts = _check_resting_fills(
-                        active_ask, i_act, i_end, t_ts_l, t_px_l, t_qty_l, t_side_l
-                    )
-                    if hit:
-                        _book_fill(
-                            fts, -1, active_ask.price, True, False, active_ask.depth_bps
-                        )
-                        active_ask = None
-                        step_filled_ask = True
+        if _work_order(active_bid, i_act, i_end, q_act, q_end, False):
+            step_filled_bid = True
+        if _work_order(active_ask, i_act, i_end, q_act, q_end, False):
+            step_filled_ask = True
 
         prev_feedback = PrivateExecutionFeedback(
             submitted_bid=sub_bid,
@@ -954,12 +1013,12 @@ def run_replay(
     end_mid = 0.5 * (end_b + end_a)
     end_ts = int(q_ts[-1])
 
-    q_term_qty = q_clips * clip_qty
-    if q_clips > 0:
+    q_term_qty = pos * clip_qty
+    if pos > 0.0:
         liq_spread = q_term_qty * (end_mid - end_b)
         liq_fee = q_term_qty * end_b * taker_fee_rate
         liq_cost_usd = liq_spread + liq_fee
-    elif q_clips < 0:
+    elif pos < 0.0:
         liq_spread = abs(q_term_qty) * (end_a - end_mid)
         liq_fee = abs(q_term_qty) * end_a * taker_fee_rate
         liq_cost_usd = liq_spread + liq_fee
@@ -977,10 +1036,10 @@ def run_replay(
 
     horizons = cfg.markout_horizons_ms
     mk_sums = {h: 0.0 for h in horizons}
-    mk_cnts = {h: 0 for h in horizons}
+    mk_wts = 0.0
     depth_buckets = ("touch_0_1bp", "near_1_3bp", "deep_3bp_plus")
     mk_depth_sums = {b: {h: 0.0 for h in horizons} for b in depth_buckets}
-    mk_depth_cnts = {b: {h: 0 for h in horizons} for b in depth_buckets}
+    mk_depth_wts = {b: 0.0 for b in depth_buckets}
 
     fill_records: list[FillRecord] = []
     if raw_fills:
@@ -995,7 +1054,7 @@ def run_replay(
 
         prim_mids = mk_mid_by_h[cfg.primary_markout_ms]
         for i, rec in enumerate(raw_fills):
-            f_ts, f_side, f_qty, f_px, f_mid, f_fee, is_mk, is_pk, f_depth = rec
+            f_ts, f_side, f_qty, f_px, f_mid, f_fee, is_mk, is_pk, f_depth, f_clips = rec
             dq = f_side * f_qty
             m_star = float(prim_mids[i])
             spread_terms.append(dq * (f_mid - f_px))
@@ -1009,14 +1068,15 @@ def run_replay(
                 if f_depth < 1.0
                 else ("near_1_3bp" if f_depth < 3.0 else "deep_3bp_plus")
             )
+            if is_mk:
+                mk_wts += f_clips
+                mk_depth_wts[bname] += f_clips
             for h in horizons:
                 mk_val = f_side * 1e4 * (float(mk_mid_by_h[h][i]) - f_mid) / f_mid
                 mk_dict[h] = mk_val
                 if is_mk:
-                    mk_sums[h] += mk_val
-                    mk_cnts[h] += 1
-                    mk_depth_sums[bname][h] += mk_val
-                    mk_depth_cnts[bname][h] += 1
+                    mk_sums[h] += f_clips * mk_val
+                    mk_depth_sums[bname][h] += f_clips * mk_val
 
             if record_fills:
                 fill_records.append(
@@ -1045,24 +1105,21 @@ def run_replay(
 
     day_scale = 1e4 / capital_usd
     not_scale = 1e4 / traded_notional if traded_notional > 0.0 else 0.0
-    total_fills = maker_fills + taker_fills
+    total_clips = maker_clips + taker_clips_done
     mean_abs_inv = inv_abs_sum / n_steps
     duration_s = n_steps * (cfg.decision_interval_ms / 1_000.0)
     # Little's Law average holding time (seconds per unit inventory turnover)
     avg_hold_s = (
-        (mean_abs_inv * duration_s) / (0.5 * total_fills) if total_fills > 0 else 0.0
+        (mean_abs_inv * duration_s) / (0.5 * total_clips) if total_clips > 0.0 else 0.0
     )
 
+    # Size-weighted mean markouts
     markout_curve = {
-        h: (mk_sums[h] / mk_cnts[h] if mk_cnts[h] > 0 else 0.0) for h in horizons
+        h: (mk_sums[h] / mk_wts if mk_wts > 0.0 else 0.0) for h in horizons
     }
     markout_by_depth = {
         b: {
-            h: (
-                mk_depth_sums[b][h] / mk_depth_cnts[b][h]
-                if mk_depth_cnts[b][h] > 0
-                else 0.0
-            )
+            h: (mk_depth_sums[b][h] / mk_depth_wts[b] if mk_depth_wts[b] > 0.0 else 0.0)
             for h in horizons
         }
         for b in depth_buckets
@@ -1102,12 +1159,13 @@ def run_replay(
         liquidation_bps_notional=liq_cost_usd * not_scale,
         reconciliation_error_bps_day=recon_err_usd * day_scale,
         maker_fills=maker_fills,
+        maker_clips=maker_clips,
         taker_fills=taker_fills,
         latency_pickoff_fills=pickoff_fills,
         submitted_sides=submitted_sides,
-        fill_rate=(maker_fills / submitted_sides) if submitted_sides > 0 else 0.0,
+        fill_rate=(maker_clips / submitted_sides) if submitted_sides > 0 else 0.0,
         gtx_rejects=gtx_rejects,
-        terminal_inventory_clips=q_clips,
+        terminal_inventory_clips=pos,
         mean_abs_inventory_clips=mean_abs_inv,
         max_abs_inventory_clips=max_abs_inv,
         avg_holding_time_s=avg_hold_s,

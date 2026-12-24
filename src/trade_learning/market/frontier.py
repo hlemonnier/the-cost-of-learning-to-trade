@@ -18,7 +18,7 @@ Implements:
      ``latency_ms in {0, 5, 10, 20, 50, 100}`` x
      ``maker_fee_bps in {-1.0, -0.5, 0.0, +1.0}`` x
      ``fill_model in {conservative, optimistic}`` x
-     ``strategy in {B3, M1, M3, M4}``, plus component attribution bridge and
+     ``strategy in {B3, M1, M3, M4, M5}``, plus component attribution bridge and
      publication figures ``fig5_multi_regime_alpha.png`` and
      ``fig6_breakeven_frontier.png``.
 """
@@ -49,7 +49,6 @@ from .alpha import (
     DayAlphaSignals,
     MicrostructureAlphaModel,
     alpha_model_to_dict,
-    build_causal_alpha_features,
     compute_day_forward_returns_bps,
     fit_microstructure_alpha_model,
 )
@@ -57,6 +56,7 @@ from .backtest import (
     _breakeven_maker_fee_from_rows,
     _calibration_to_dict,
     _compact_rows_to_results,
+    _private_likelihoods_to_dict,
 )
 from .calibration import (
     MarketCalibration,
@@ -64,6 +64,15 @@ from .calibration import (
     calibrate_on_training_days,
 )
 from .data import DayTape, load_binance_um_day
+from .fill_edge import (
+    M5_NAME,
+    MIN_EDGE_GRID_BPS,
+    FillEdgeModel,
+    build_fill_edge_design,
+    build_m5_reservation_schedule,
+    fill_edge_model_to_dict,
+    fit_fill_edge_model,
+)
 from .metrics import (
     PairedContrast,
     StrategySummary,
@@ -73,8 +82,10 @@ from .metrics import (
     newey_west_sharpe_se,
     paired_strategy_contrast,
     summarize_strategy_results,
+    turnover_edge_split,
 )
-from .native import HAS_CPP_EXT, replay_reservation_schedule_cpp
+from .native import HAS_CPP_EXT
+from .private_feedback import fit_private_likelihood
 from .replay import (
     FillModel,
     MarketMakingStrategy,
@@ -86,6 +97,7 @@ from .replay import (
     build_replay_index,
     run_replay,
 )
+from .schedule import ReservationSchedule, run_reservation_schedule
 from .strategies import (
     AlphaStrategyParams,
     StrategyParams,
@@ -102,31 +114,19 @@ EXTENDED_STRATEGY_ORDER: tuple[str, ...] = (
     "M2_ExecFeedbackHMM_CJ",
     "M3_LeadLagHMM_CJ",
     "M4_AsymSkewLeadLagHMM_CJ",
+    M5_NAME,
 )
 FRONTIER_STRATEGIES: tuple[str, ...] = (
     "B3_AdaptiveEWMA_CJ",
     "M1_PublicHMM_CJ",
     "M3_LeadLagHMM_CJ",
     "M4_AsymSkewLeadLagHMM_CJ",
+    M5_NAME,
 )
 FRONTIER_LATENCIES_MS: tuple[int, ...] = (0, 5, 10, 20, 50, 100)
 FRONTIER_MAKER_FEES_BPS: tuple[float, ...] = (-1.0, -0.5, 0.0, 1.0)
 FRONTIER_FILL_MODELS: tuple[FillModel, ...] = ("conservative", "optimistic")
 REGIME_ORDER: tuple[str, ...] = ("crash", "trend_squeeze", "calm")
-
-
-@dataclass(frozen=True)
-class ReservationSchedule:
-    """Strictly causal public-signal reservation & half-spread schedule for C++20 replay."""
-
-    strategy_name: str
-    base_res_shift_bps: np.ndarray
-    inv_skew_bps_per_clip: np.ndarray
-    half_spread_bid_bps: np.ndarray
-    half_spread_ask_bps: np.ndarray
-    allow_bid_mode: np.ndarray
-    allow_ask_mode: np.ndarray
-    emergency_taker_frac: float
 
 
 def build_m3_m4_reservation_schedules(
@@ -345,29 +345,6 @@ def build_m3_m4_reservation_schedules(
     return sched_m3, sched_m4
 
 
-def run_reservation_schedule(
-    index: ReplayIndex,
-    schedule: ReservationSchedule,
-    cfg: ReplayConfig,
-    *,
-    record_fills: bool = False,
-) -> ReplayResult:
-    """Execute a precomputed M3/M4 reservation schedule via C++20."""
-    return replay_reservation_schedule_cpp(
-        index,
-        schedule.base_res_shift_bps,
-        schedule.inv_skew_bps_per_clip,
-        schedule.half_spread_bid_bps,
-        schedule.half_spread_ask_bps,
-        schedule.allow_bid_mode,
-        schedule.allow_ask_mode,
-        emergency_taker_frac=schedule.emergency_taker_frac,
-        config=cfg,
-        strategy_name=schedule.strategy_name,
-        record_fills=record_fills,
-    )
-
-
 def _result_to_frontier_row(res: ReplayResult) -> dict[str, object]:
     """Serialize ReplayResult for frontier analysis, supporting ``record_fills=False``."""
     if res.fills:
@@ -415,6 +392,7 @@ def _result_to_frontier_row(res: ReplayResult) -> dict[str, object]:
         "fees_bps_notional": res.fees_bps_notional,
         "liquidation_bps_notional": res.liquidation_bps_notional,
         "maker_fills": res.maker_fills,
+        "maker_clips": res.maker_clips,
         "taker_fills": res.taker_fills,
         "latency_pickoff_fills": res.latency_pickoff_fills,
         "submitted_sides": res.submitted_sides,
@@ -460,6 +438,16 @@ def multi_regime_study_dates() -> dict[str, list[str]]:
         "val": days[6:8],  # 2023-08-14 .. 2023-08-15 (2d)
         "oos": days[8:],  # 2023-08-16 .. 2023-09-16 (32d)
     }
+
+
+def holdout_dates() -> list[str]:
+    """Return 32 days after the study, every 6th from 2023-09-17 to 2024-03-21.
+
+    Nothing is fitted or selected on them: they check the frozen strategies on
+    days no result of this repository had been computed on before.
+    """
+    start = dt.date(2023, 9, 17)
+    return [(start + dt.timedelta(days=6 * i)).isoformat() for i in range(32)]
 
 
 def _run_replay_auto(
@@ -797,6 +785,83 @@ def _select_validation_hyperparameters(
     )
 
 
+def _select_m5_min_edge(
+    val_indices_by_sym: dict[str, list[ReplayIndex]],
+    val_designs_by_sym: dict[str, list[tuple[np.ndarray, np.ndarray]]],
+    fill_edge_models: dict[tuple[str, FillModel], FillEdgeModel],
+    cfgs: tuple[ReplayConfig, ...],
+    grid: tuple[float, ...] = MIN_EDGE_GRID_BPS,
+) -> tuple[float, list[dict[str, float]]]:
+    """Freeze M5's quoting threshold on Val days, averaging both fill bounds."""
+    records: list[dict[str, float]] = []
+    for min_edge in grid:
+        rec = {"min_edge_bps": min_edge}
+        for cfg in cfgs:
+            rec[f"val_m5_{cfg.fill_model}_bps_day"] = float(
+                np.mean(
+                    [
+                        run_reservation_schedule(
+                            idx,
+                            build_m5_reservation_schedule(
+                                idx,
+                                fill_edge_models[sym, cfg.fill_model].with_min_edge(
+                                    min_edge
+                                ),
+                                design,
+                            ),
+                            cfg,
+                        ).net_pnl_bps_day
+                        for sym, indices in val_indices_by_sym.items()
+                        for idx, design in zip(indices, val_designs_by_sym[sym])
+                    ]
+                )
+            )
+        rec["val_composite_score"] = float(
+            np.mean([rec[f"val_m5_{cfg.fill_model}_bps_day"] for cfg in cfgs])
+        )
+        records.append(rec)
+    best = max(records, key=lambda r: r["val_composite_score"])
+    return best["min_edge_bps"], records
+
+
+def _execution_models_worker(
+    args: tuple[
+        str,
+        FillModel,
+        tuple[str, ...],
+        str,
+        int,
+        MarketCalibration,
+        MicrostructureAlphaModel,
+        StrategyParams,
+        int,
+    ],
+) -> tuple[tuple[str, FillModel], MarketCalibration, FillEdgeModel]:
+    """Fit what depends on own fills (M2's likelihood, M5's edge) on Train days."""
+    symbol, fill_model, dates, cache_dir, grid_ms, cal, amod, params, lat = args
+
+    def tape(sym: str, date: str) -> DayTape:
+        return load_binance_um_day(
+            sym, date, cache_dir=cache_dir, quote_grid_ms=grid_ms
+        )
+
+    indices = [build_replay_index(tape(symbol, d), 1_000) for d in dates]
+    btc_tapes = (
+        [tape("BTCUSDT", d) for d in dates] if amod.use_cross_asset_btc else None
+    )
+    m2_cal = fit_private_likelihood(
+        indices, cal, fill_model=fill_model, params=params, latency_ms=lat
+    )
+    edge_model = fit_fill_edge_model(
+        indices,
+        amod,
+        fill_model=fill_model,
+        btc_train_tapes=btc_tapes,
+        latency_ms=lat,
+    )
+    return (symbol, fill_model), m2_cal, edge_model
+
+
 def _oos_day_full_worker(
     args: tuple[
         str,
@@ -804,6 +869,8 @@ def _oos_day_full_worker(
         str,
         MarketCalibration,
         MicrostructureAlphaModel,
+        dict[FillModel, MarketCalibration],
+        dict[FillModel, FillEdgeModel],
         StrategyParams,
         AlphaStrategyParams,
         tuple[int, ...],
@@ -823,6 +890,8 @@ def _oos_day_full_worker(
         cache_dir,
         cal,
         alpha_model,
+        m2_cals,
+        fill_edge_models,
         strat_params,
         alpha_params,
         latencies_ms,
@@ -841,17 +910,9 @@ def _oos_day_full_worker(
         )
 
     idx = build_replay_index(tape, 1_000, backend="auto")
-    bundle = build_causal_alpha_features(
-        idx,
-        own_qty_scale=alpha_model.own_qty_scale,
-        btc_tape=btc_tape,
-        btc_qty_scale=alpha_model.btc_qty_scale,
-        include_cross_asset_btc=alpha_model.use_cross_asset_btc,
-        horizons_ms=alpha_model.horizons_ms,
-    )
-    signals = alpha_model.build_day_signals(
-        idx, btc_tape=btc_tape, base_calibration=cal
-    )
+    bundle = alpha_model.build_features(idx, btc_tape=btc_tape)
+    signals = alpha_model.build_day_signals(idx, base_calibration=cal, bundle=bundle)
+    design = build_fill_edge_design(idx, bundle)
 
     # Compact per-day IC statistics (never returning giant 86k arrays across IPC)
     fwd_rets = compute_day_forward_returns_bps(idx, IC_EVAL_HORIZONS_MS)
@@ -909,6 +970,9 @@ def _oos_day_full_worker(
         )
 
     for fill_model in FRONTIER_FILL_MODELS:
+        sched_m5 = build_m5_reservation_schedule(
+            idx, fill_edge_models[fill_model], design
+        )
         for lat in latencies_ms:
             cfg = ReplayConfig(
                 decision_interval_ms=1_000,
@@ -923,6 +987,7 @@ def _oos_day_full_worker(
                 params=strat_params,
                 alpha_params=alpha_params,
                 dt_s=1.0,
+                m2_calibration=m2_cals[fill_model],
             )
             want_all = int(lat) == int(base_latency_ms)
             for strat in ladder:
@@ -939,6 +1004,9 @@ def _oos_day_full_worker(
                 else:
                     res = _run_replay_auto(idx, strat, cfg, record_fills=False)
                 rows.append(_result_to_frontier_row(res))
+            rows.append(
+                _result_to_frontier_row(run_reservation_schedule(idx, sched_m5, cfg))
+            )
 
     return rows, {"symbol": symbol, "date": date, "ic": ic_day_records}
 
@@ -1038,6 +1106,56 @@ def _summarize_rows_group(
     return summaries
 
 
+def _summarize_holdout(
+    rows: list[dict[str, object]],
+    symbols: tuple[str, ...],
+    cfgs: tuple[ReplayConfig, ...],
+    contrast_pairs: tuple[tuple[str, str], ...],
+) -> dict[str, object]:
+    """Summaries, contrasts and turnover splits on the holdout days."""
+    out: dict[str, object] = {}
+    for cfg in cfgs:
+        sub = [r for r in rows if r["fill_model"] == cfg.fill_model]
+        if not sub:
+            continue
+        scope = f"holdout_{cfg.fill_model}"
+        by_strategy: dict[str, list[ReplayResult]] = defaultdict(list)
+        for r in _compact_rows_to_results(sub, cfg):
+            by_strategy[r.strategy].append(r)
+        out[cfg.fill_model] = {
+            "portfolio": [
+                asdict(s) for s in _summarize_rows_group(sub, cfg, scope)
+            ],
+            "by_symbol": {
+                sym: [
+                    asdict(s)
+                    for s in _summarize_rows_group(
+                        [r for r in sub if r["symbol"] == sym],
+                        cfg,
+                        f"{sym}_{scope}",
+                        cluster_by_date=False,
+                    )
+                ]
+                for sym in symbols
+            },
+            "paired_contrasts": [
+                {
+                    **asdict(
+                        paired_strategy_contrast(
+                            by_strategy[sa],
+                            by_strategy[sb],
+                            scope=scope,
+                            cluster_by_date=True,
+                        )
+                    ),
+                    **turnover_edge_split(by_strategy[sa], by_strategy[sb]),
+                }
+                for sa, sb in contrast_pairs
+            ],
+        }
+    return out
+
+
 def build_component_attribution_bridge(
     frontier_cells: list[FrontierCell],
     *,
@@ -1056,7 +1174,8 @@ def build_component_attribution_bridge(
         ("+ Asym Skew & Pull (M4)", ("M4_AsymSkewLeadLagHMM_CJ", "conservative", base_latency_ms, 0.0)),
         (f"+ Low Latency ({low_latency_ms}ms)", ("M4_AsymSkewLeadLagHMM_CJ", "conservative", low_latency_ms, 0.0)),
         ("+ Queue Priority (Opt)", ("M4_AsymSkewLeadLagHMM_CJ", "optimistic", low_latency_ms, 0.0)),
-        ("+ VIP Rebate (-0.5bp)", ("M4_AsymSkewLeadLagHMM_CJ", "optimistic", low_latency_ms, -0.5)),
+        ("+ Fill-Edge Rule (M5)", (M5_NAME, "optimistic", low_latency_ms, 0.0)),
+        ("+ VIP Rebate (-0.5bp)", (M5_NAME, "optimistic", low_latency_ms, -0.5)),
     ]
     bridge: list[dict[str, object]] = []
     prev_not: float | None = None
@@ -1118,6 +1237,7 @@ def generate_multi_regime_figures(
         "M2_ExecFeedbackHMM_CJ": "#dc2626",
         "M3_LeadLagHMM_CJ": "#2563eb",
         "M4_AsymSkewLeadLagHMM_CJ": "#7c3aed",
+        M5_NAME: "#111827",
     }
     labels = {
         "B3_AdaptiveEWMA_CJ": "B3 EWMA-CJ",
@@ -1125,6 +1245,7 @@ def generate_multi_regime_figures(
         "M2_ExecFeedbackHMM_CJ": "M2 Pub+Priv HMM",
         "M3_LeadLagHMM_CJ": "M3 Lead-Lag HMM",
         "M4_AsymSkewLeadLagHMM_CJ": "M4 Asym-Skew HMM",
+        M5_NAME: "M5 Fill Edge",
     }
     saved: list[str] = []
 
@@ -1211,7 +1332,7 @@ def generate_multi_regime_figures(
         ("all", f"All OOS\n({len(dates_sorted)}d)"),
     ]
     x_r = np.arange(len(reg_buckets))
-    w = 0.19
+    w = 0.16
     for si, st in enumerate(FRONTIER_STRATEGIES):
         sub = df_cons[df_cons["strategy"] == st]
         day_s = sub.groupby("date")["net_pnl_bps_day"].mean()
@@ -1229,7 +1350,7 @@ def generate_multi_regime_figures(
             se = float(np.sqrt(newey_west_mean_var(vals))) if len(vals) > 1 else 0.0
             errs.append(1.96 * se)
         ax_bl.bar(
-            x_r + (si - 1.5) * w,
+            x_r + (si - 0.5 * (len(FRONTIER_STRATEGIES) - 1)) * w,
             means,
             width=w,
             yerr=errs,
@@ -1312,14 +1433,11 @@ def generate_multi_regime_figures(
     lats = sorted({c.latency_ms for c in frontier_cells})
     fees = sorted({c.maker_fee_bps for c in frontier_cells})
 
-    def _plot_heatmap(ax: plt.Axes, fill_model: str, title: str) -> None:
+    def _plot_heatmap(ax: plt.Axes, strategy: str, title: str) -> None:
         grid_not = np.full((len(lats), len(fees)), np.nan, dtype=np.float64)
         grid_sr = np.full((len(lats), len(fees)), np.nan, dtype=np.float64)
         for c in frontier_cells:
-            if (
-                c.strategy == "M4_AsymSkewLeadLagHMM_CJ"
-                and c.fill_model == fill_model
-            ):
+            if c.strategy == strategy and c.fill_model == "optimistic":
                 li = lats.index(c.latency_ms)
                 fi = fees.index(c.maker_fee_bps)
                 grid_not[li, fi] = c.net_pnl_bps_notional
@@ -1356,13 +1474,13 @@ def generate_multi_regime_figures(
 
     _plot_heatmap(
         ax_h1,
-        "conservative",
-        "A. M4 Breakeven Frontier — Conservative (Back-of-Queue)",
+        "M4_AsymSkewLeadLagHMM_CJ",
+        "A. M4 Breakeven Frontier, Front of Queue",
     )
     _plot_heatmap(
         ax_h2,
-        "optimistic",
-        "B. M4 Breakeven Frontier — Optimistic (Queue Priority)",
+        M5_NAME,
+        "B. M5 Breakeven Frontier, Front of Queue",
     )
 
     # Panel C: Strategy comparison across latency at two key operating points
@@ -1489,17 +1607,18 @@ def run_multi_regime_frontier_study(
             "train": ["2023-08-12", "2023-08-13"],
             "val": ["2023-08-14"],
             "oos": ["2023-08-16", "2023-08-17"],
+            "holdout": [],
         }
         latencies_ms: tuple[int, ...] = (0, 5, 50)
     elif mode == "full":
         symbols = ("BTCUSDT", "ETHUSDT", "SOLUSDT")
-        splits = multi_regime_study_dates()
+        splits = {**multi_regime_study_dates(), "holdout": holdout_dates()}
         latencies_ms = FRONTIER_LATENCIES_MS
     else:
         raise ValueError(f"Unsupported mode {mode!r}; expected 'smoke' or 'full'")
 
     # 1. Verify / download all Binance UM days (SHA-256 verified)
-    all_dates = sorted(set(splits["train"] + splits["val"] + splits["oos"]))
+    all_dates = sorted({d for dates in splits.values() for d in dates})
     dl_jobs = [(sym, d, cache_str, quote_grid_ms) for d in all_dates for sym in symbols]
     provenance: dict[str, dict[str, object]] = {}
     print(
@@ -1540,6 +1659,7 @@ def run_multi_regime_frontier_study(
     alpha_models: dict[str, MicrostructureAlphaModel] = {}
     val_indices: dict[str, list[ReplayIndex]] = {}
     val_signals: dict[str, list[DayAlphaSignals]] = {}
+    val_designs: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
 
     for sym in symbols:
         tr_idx = [
@@ -1571,13 +1691,16 @@ def run_multi_regime_frontier_study(
             for d in splits["val"]
         ]
         val_indices[sym] = va_idx
-        val_signals[sym] = [
-            amod.build_day_signals(
-                idx,
-                btc_tape=bt if sym != "BTCUSDT" else None,
-                base_calibration=cal,
-            )
+        bundles = [
+            amod.build_features(idx, btc_tape=bt)
             for idx, bt in zip(va_idx, btc_val_tapes)
+        ]
+        val_signals[sym] = [
+            amod.build_day_signals(idx, base_calibration=cal, bundle=b)
+            for idx, b in zip(va_idx, bundles)
+        ]
+        val_designs[sym] = [
+            build_fill_edge_design(idx, b) for idx, b in zip(va_idx, bundles)
         ]
 
     base_cons_cfg = ReplayConfig(
@@ -1617,7 +1740,46 @@ def run_multi_regime_frontier_study(
         flush=True,
     )
 
-    # 4. Full parallel OOS walk-forward + latency/fill-model frontier sweep
+    # Models of the strategies' own fills: M2's likelihood and M5's edge
+    m2_cals: dict[tuple[str, FillModel], MarketCalibration] = {}
+    fill_edge_models: dict[tuple[str, FillModel], FillEdgeModel] = {}
+    exec_jobs = [
+        (
+            sym,
+            fm,
+            tuple(splits["train"]),
+            cache_str,
+            quote_grid_ms,
+            calibrations[sym],
+            alpha_models[sym],
+            frozen_params,
+            base_latency_ms,
+        )
+        for sym in symbols
+        for fm in FRONTIER_FILL_MODELS
+    ]
+    with ProcessPoolExecutor(max_workers=max_replay_workers) as pool:
+        for key, m2_cal, edge_model in pool.map(_execution_models_worker, exec_jobs):
+            m2_cals[key] = m2_cal
+            fill_edge_models[key] = edge_model
+    if mode == "full":
+        min_edge_bps, m5_records = _select_m5_min_edge(
+            val_indices, val_designs, fill_edge_models, (base_cons_cfg, base_opt_cfg)
+        )
+        fill_edge_models = {
+            k: m.with_min_edge(min_edge_bps) for k, m in fill_edge_models.items()
+        }
+        val_selection["m5_min_edge_selection"] = m5_records
+        val_selection["frozen_min_edge_bps"] = min_edge_bps
+    print(
+        f"[frontier]   Own-fill models fitted on Train; M5 min edge="
+        f"{fill_edge_models[symbols[0], 'conservative'].min_edge_bps} bps "
+        f"({time.perf_counter() - t_start:.1f}s)",
+        flush=True,
+    )
+
+    # 4. Full parallel OOS walk-forward + latency/fill-model frontier sweep, then
+    #    the holdout days at the base latency only
     oos_jobs = [
         (
             sym,
@@ -1625,30 +1787,39 @@ def run_multi_regime_frontier_study(
             cache_str,
             calibrations[sym],
             alpha_models[sym],
+            {fm: m2_cals[sym, fm] for fm in FRONTIER_FILL_MODELS},
+            {fm: fill_edge_models[sym, fm] for fm in FRONTIER_FILL_MODELS},
             frozen_params,
             frozen_alpha_params,
-            latencies_ms,
+            latencies_ms if split == "oos" else (base_latency_ms,),
             base_latency_ms,
             quote_grid_ms,
             taker_fee_bps,
         )
-        for d in splits["oos"]
+        for split in ("oos", "holdout")
+        for d in splits[split]
         for sym in symbols
     ]
+    n_oos_jobs = len(splits["oos"]) * len(symbols)
     print(
-        f"[frontier] Phase 3/5: running {len(oos_jobs)} OOS asset-days across "
-        f"{len(latencies_ms)} latencies x 2 fill bounds...",
+        f"[frontier] Phase 3/5: running {n_oos_jobs} OOS asset-days across "
+        f"{len(latencies_ms)} latencies x 2 fill bounds, then "
+        f"{len(oos_jobs) - n_oos_jobs} holdout asset-days...",
         flush=True,
     )
 
     all_rows: list[dict[str, object]] = []
+    holdout_rows: list[dict[str, object]] = []
     day_ic_list: list[dict[str, object]] = []
     with ProcessPoolExecutor(max_workers=max_replay_workers) as pool:
         for i_done, (rows_day, ic_rec) in enumerate(
             pool.map(_oos_day_full_worker, oos_jobs), 1
         ):
-            all_rows.extend(rows_day)
-            day_ic_list.append(ic_rec)
+            if i_done <= n_oos_jobs:
+                all_rows.extend(rows_day)
+                day_ic_list.append(ic_rec)
+            else:
+                holdout_rows.extend(rows_day)
             if i_done % 12 == 0 or i_done == len(oos_jobs):
                 print(
                     f"[frontier]   {i_done}/{len(oos_jobs)} OOS asset-days done "
@@ -1719,6 +1890,7 @@ def run_multi_regime_frontier_study(
 
     # Paired HAC contrasts across all key pairs (overall, per-symbol, per-regime, both fill bounds)
     contrast_pairs = (
+        (M5_NAME, "M4_AsymSkewLeadLagHMM_CJ"),
         ("M4_AsymSkewLeadLagHMM_CJ", "M3_LeadLagHMM_CJ"),
         ("M3_LeadLagHMM_CJ", "M1_PublicHMM_CJ"),
         ("M1_PublicHMM_CJ", "B3_AdaptiveEWMA_CJ"),
@@ -1727,6 +1899,7 @@ def run_multi_regime_frontier_study(
         ("M2_ExecFeedbackHMM_CJ", "M1_PublicHMM_CJ"),
     )
     contrasts: list[PairedContrast] = []
+    turnover_splits: list[dict[str, object]] = []
     for fill_lbl, rows_base, cfg_ref in (
         ("conservative", oos_cons_base, base_cons_cfg),
         ("optimistic", oos_opt_base, base_opt_cfg),
@@ -1741,6 +1914,14 @@ def run_multi_regime_frontier_study(
                 paired_strategy_contrast(
                     ra, rb, scope=f"portfolio_all_{fill_lbl}", cluster_by_date=True
                 )
+            )
+            turnover_splits.append(
+                {
+                    "scope": f"portfolio_all_{fill_lbl}",
+                    "strategy_a": sa,
+                    "strategy_b": sb,
+                    **turnover_edge_split(ra, rb),
+                }
             )
             for sym in symbols:
                 ra_s = [r for r in ra if r.symbol == sym]
@@ -1766,6 +1947,10 @@ def run_multi_regime_frontier_study(
                             cluster_by_date=True,
                         )
                     )
+
+    holdout_summary = _summarize_holdout(
+        holdout_rows, symbols, (base_cons_cfg, base_opt_cfg), contrast_pairs
+    )
 
     # Standalone OOS predictive IC reports
     ic_reports = _aggregate_ic_day_records(day_ic_list, symbols)
@@ -1801,7 +1986,7 @@ def run_multi_regime_frontier_study(
     )
 
     # Save compact CSVs (12-digit precision preserves exact <1e-10 waterfall
-    # reconciliation directly from CSV while keeping results/market/ < 2.4 MB)
+    # reconciliation directly from CSV)
     daily_cols = [
         "symbol",
         "date",
@@ -1824,6 +2009,7 @@ def run_multi_regime_frontier_study(
         "fees_bps_notional",
         "liquidation_bps_notional",
         "maker_fills",
+        "maker_clips",
         "taker_fills",
         "latency_pickoff_fills",
         "fill_rate",
@@ -1842,6 +2028,12 @@ def run_multi_regime_frontier_study(
         index=False,
         float_format="%.12g",
     )
+    if holdout_rows:
+        pd.DataFrame(holdout_rows)[
+            [*daily_cols[:2], "fill_model", *daily_cols[3:]]
+        ].to_csv(
+            out_path / "holdout_daily.csv", index=False, float_format="%.12g"
+        )
     pd.DataFrame([asdict(c) for c in contrasts]).to_csv(
         out_path / "multi_regime_contrasts.csv",
         index=False,
@@ -1873,7 +2065,10 @@ def run_multi_regime_frontier_study(
 
     elapsed = time.perf_counter() - t_start
     max_recon_err = max(
-        (abs(float(r["reconciliation_error_bps_day"])) for r in all_rows),
+        (
+            abs(float(r["reconciliation_error_bps_day"]))
+            for r in all_rows + holdout_rows
+        ),
         default=0.0,
     )
     max_frontier_recon = max(
@@ -1881,7 +2076,7 @@ def run_multi_regime_frontier_study(
         default=0.0,
     )
 
-    # Identify exact breakeven crossing summary (full 192 cells stored in cells)
+    # Identify exact breakeven crossing summary (every cell is stored in cells)
     breakeven_thresholds: dict[str, dict[str, float]] = {}
     for st in FRONTIER_STRATEGIES:
         breakeven_thresholds[st] = {}
@@ -1922,6 +2117,14 @@ def run_multi_regime_frontier_study(
         "regime_days": regime_meta,
         "calibrations": {s: _calibration_to_dict(c) for s, c in calibrations.items()},
         "alpha_models": {s: alpha_model_to_dict(m) for s, m in alpha_models.items()},
+        "m2_private_likelihood": _private_likelihoods_to_dict(m2_cals),
+        "fill_edge_models": {
+            s: {
+                fm: fill_edge_model_to_dict(fill_edge_models[s, fm])
+                for fm in FRONTIER_FILL_MODELS
+            }
+            for s in symbols
+        },
         "standalone_oos_ic": [asdict(r) for r in ic_reports],
         "portfolio_oos_conservative": [asdict(s) for s in port_cons_summaries],
         "portfolio_oos_optimistic": [asdict(s) for s in port_opt_summaries],
@@ -1938,6 +2141,8 @@ def run_multi_regime_frontier_study(
             reg: [asdict(x) for x in lst] for reg, lst in by_regime_opt.items()
         },
         "paired_contrasts": [asdict(c) for c in contrasts],
+        "turnover_edge_splits": turnover_splits,
+        "holdout": holdout_summary,
         "figures": figures,
         "provenance_count": len(provenance),
         "provenance_sha256": {

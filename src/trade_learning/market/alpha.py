@@ -490,22 +490,33 @@ class MicrostructureAlphaModel:
     btc_only_head: LinearAlphaHead | None
     legacy_head: LinearAlphaHead
 
+    def build_features(
+        self, index: ReplayIndex, *, btc_tape: DayTape | None = None
+    ) -> AlphaFeatureBundle:
+        """Build this model's causal features with its frozen Train scales."""
+        return build_causal_alpha_features(
+            index,
+            own_qty_scale=self.own_qty_scale,
+            btc_tape=btc_tape if self.use_cross_asset_btc else None,
+            btc_qty_scale=self.btc_qty_scale,
+            include_cross_asset_btc=self.use_cross_asset_btc,
+            horizons_ms=self.horizons_ms,
+        )
+
     def build_day_signals(
         self,
         index: ReplayIndex,
         *,
         btc_tape: DayTape | None = None,
         base_calibration: MarketCalibration | None = None,
+        bundle: AlphaFeatureBundle | None = None,
     ) -> DayAlphaSignals:
-        """Compute strictly causal alpha and Hawkes burst signals for one day."""
-        bundle = build_causal_alpha_features(
-            index,
-            own_qty_scale=self.own_qty_scale,
-            btc_tape=btc_tape,
-            btc_qty_scale=self.btc_qty_scale,
-            include_cross_asset_btc=self.use_cross_asset_btc,
-            horizons_ms=self.horizons_ms,
-        )
+        """Compute strictly causal alpha and Hawkes burst signals for one day.
+
+        Pass the ``bundle`` from ``build_features`` to avoid computing it twice.
+        """
+        if bundle is None:
+            bundle = self.build_features(index, btc_tape=btc_tape)
         alpha_bps = self.combined_head.predict_matrix(bundle.feature_matrix)
         alpha_z = alpha_bps / max(self.combined_head.pred_train_std_bps, 1e-6)
         own_alpha_bps = self.own_only_head.predict_matrix(bundle.feature_matrix)
