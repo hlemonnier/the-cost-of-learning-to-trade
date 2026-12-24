@@ -297,6 +297,67 @@ class TestProseMatchesCuratedEvidence(unittest.TestCase):
             if rel.endswith((".md", ".typ")):
                 self.assertNotRegex(_read(rel), claim, f"{rel}: unsupported coverage claim")
 
+    def test_private_feedback_numbers_match_evidence(self):
+        """Every M2 table row and claim in the Markdown must follow results/."""
+        study = json.loads(_read("results/market/summary.json"))
+        regimes = json.loads(_read("results/market/multi_regime_summary.json"))
+
+        def m2(rows, versus=None, scope=None):
+            return next(
+                row for row in rows
+                if (row["strategy"] if versus is None else row["strategy_a"]).startswith("M2_")
+                and (versus is None or row["strategy_b"].startswith(versus))
+                and (scope is None or row["scope"] == scope)
+            )
+
+        week = m2(study["portfolio_oos_conservative"])
+        m1_week = next(r for r in study["portfolio_oos_conservative"] if r["strategy"].startswith("M1_"))
+        tardis = m2(study["tardis_l2_conservative"])
+        cons, opt = m2(regimes["portfolio_oos_conservative"]), m2(regimes["portfolio_oos_optimistic"])
+        diff = m2(study["paired_contrasts"], "M1_", "portfolio_oos_conservative")
+        sol = m2(study["paired_contrasts"], "M1_", "SOLUSDT_oos_conservative")
+        diff_cons = m2(regimes["paired_contrasts"], "M1_", "portfolio_all_conservative")
+        diff_opt = m2(regimes["paired_contrasts"], "M1_", "portfolio_all_optimistic")
+        wins = round(diff["win_rate"] * diff["n_days"])
+        wins_cons = round(diff_cons["win_rate"] * diff_cons["n_days"])
+        interval = f"[{diff['ci95_low_bps_day']:+.2f}, {diff['ci95_high_bps_day']:+.2f}]"
+        edge = week["net_pnl_bps_notional"] - m1_week["net_pnl_bps_notional"]
+        summary_row = (
+            f"| {cons['mean_net_pnl_bps_day']:.2f} | {cons['hac_se_bps_day']:.2f} "
+            f"| {cons['max_drawdown_bps']:,.1f} | {cons['net_pnl_bps_notional']:.3f} "
+            f"| {opt['mean_net_pnl_bps_day']:.2f} | {opt['net_pnl_bps_notional']:.3f} "
+            f"| {opt['markout_bps_notional']:.3f} |"
+        )
+        expected = {
+            "README.md": [summary_row],
+            self.report: [
+                summary_row,
+                f"| **{week['mean_net_pnl_bps_day']:.2f}** | **{week['hac_se_bps_day']:.2f}** "
+                f"| **{week['max_drawdown_bps']:,.1f}** | {week['net_pnl_bps_notional']:.3f} "
+                f"| `{week['spread_capture_bps_notional']:+.2f} / {week['markout_bps_notional']:+.2f} "
+                f"/ {week['residual_inventory_bps_notional']:+.2f}` | {week['total_maker_fills']:,} "
+                f"| {week['total_pickoff_fills']:,} | {week['mean_abs_inventory_clips']:.2f} |",
+                f"| **{diff['mean_diff_bps_day']:+.2f}** | {diff['hac_se_bps_day']:.2f} | `{interval}` "
+                f"| {diff['t_stat_hac']:+.2f} | {diff['p_value_two_sided']:.4f} "
+                f"| {wins}/{diff['n_days']} ({100 * diff['win_rate']:.0f}%) |",
+                f"| {tardis['mean_net_pnl_bps_day']:.2f} | {tardis['net_pnl_bps_notional']:.3f} "
+                f"| {tardis['total_maker_fills']:,} | {tardis['total_pickoff_fills']:,} |",
+                f"`{diff['mean_diff_bps_day']:+.2f} {interval} bps/day` ($p = {diff['p_value_two_sided']:.2f}$)",
+                f"`{edge:+.3f} bps/not` better per-fill edge",
+                f"`{sol['mean_diff_bps_day']:+.2f} bps/day` on thinner `SOLUSDT`",
+                f"`{diff_cons['mean_diff_bps_day']:+.2f} bps/day` ($t = {diff_cons['t_stat_hac']:+.2f}, "
+                f"p = {diff_cons['p_value_two_sided']:.3f}$, {wins_cons}/{diff_cons['n_days']} days won)",
+                f"`{diff_opt['mean_diff_bps_day']:+.2f} bps/day` under 32-day queue-priority fills "
+                f"(`p = {diff_opt['p_value_two_sided']:.3f}`)",
+                f"`{abs(diff_cons['mean_diff_bps_day']):.2f} bps/day` under 32-day back-of-queue fills "
+                f"(`p = {diff_cons['p_value_two_sided']:.3f}`)",
+            ],
+        }
+        for rel, claims in expected.items():
+            text = _read(rel)
+            for claim in claims:
+                self.assertIn(claim, text, f"{rel}: M2 text does not match results/")
+
     def test_daily_dispersion_and_private_feedback_claims(self):
         daily: dict[str, dict[str, list[float]]] = {}
         for row in _csv_rows("results/market/oos_daily_conservative.csv"):
