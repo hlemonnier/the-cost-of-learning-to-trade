@@ -1,0 +1,32 @@
+[
+ {
+  "name": "kappa_theta75_k10_T30",
+  "paired_trajectories": 40000,
+  "dp_gain": 0.05856692168090749,
+  "simulated_gain": 0.07364018089036448,
+  "simulated_ci95": [
+   0.06820929647890513,
+   0.07907106530182383
+  ]
+ },
+ {
+  "name": "kappa_theta75_k25_T60",
+  "paired_trajectories": 40000,
+  "dp_gain": 0.06379410899535687,
+  "simulated_gain": 0.04638833016561647,
+  "simulated_ci95": [
+   0.040174018691041015,
+   0.052602641640191926
+  ]
+ },
+ {
+  "name": "bt_uncertain_theta_T30",
+  "paired_trajectories": 40000,
+  "dp_gain": 0.032079811306093664,
+  "simulated_gain": 0.03205923632207979,
+  "simulated_ci95": [
+   0.02974265953876334,
+   0.034375813105396245
+  ]
+ }
+]
