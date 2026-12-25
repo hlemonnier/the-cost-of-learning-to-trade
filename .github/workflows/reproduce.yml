@@ -37,7 +37,7 @@ jobs:
           python -m pip install -e ".[dev]" typst pytest-xdist
           python -c "from trade_learning.market.native import HAS_CPP_EXT, BACKEND; assert HAS_CPP_EXT and BACKEND == 'cpp', (HAS_CPP_EXT, BACKEND)"
       - name: Lint Python sources with Ruff (strict E/F, zero ignores)
-        run: ruff check src tests verification report setup.py
+        run: ruff check src tests verification report post_mortem setup.py
       - name: Run full test suite with optional real-market parity
         env:
           TCLT_FETCH_PARITY: ${{ inputs.market_parity && '1' || '0' }}

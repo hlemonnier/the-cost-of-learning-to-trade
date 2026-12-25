@@ -1,0 +1,88 @@
+{
+ "claim": {
+  "rule": "15m_300bps",
+  "period": [
+   "2020-10-01",
+   "2024-03-31"
+  ],
+  "trials": 35,
+  "trades": 1188,
+  "net_bps_per_trade": 29.545741231973164,
+  "daily_t": 5.026621065854017
+ },
+ "later": {
+  "period": [
+   "2024-04-01",
+   "2026-12-23"
+  ],
+  "trades": 139,
+  "net_bps_per_trade": 64.55455520115733,
+  "daily_t": 2.8819103860633626
+ },
+ "later_on_real_trades": {
+  "trades": 139,
+  "net_bps_per_trade": 65.53044164813137,
+  "daily_t": 3.0521890726308305
+ },
+ "days": {
+  "development": 1278,
+  "later": 997
+ },
+ "average_exposure": 0.009683098591549295,
+ "rival_net_bps": 709.5294021190996,
+ "net_bps": 35100.34058358412,
+ "input": {
+  "archives": 97,
+  "manifest_sha256": "cbc7bb1c94e46ebfc6ec40de74afb17c84542d634c732a01af153a2a94ef3eeb"
+ },
+ "battery": {
+  "C1": {
+   "flag": null,
+   "reason": "the rule only takes liquidity",
+   "cpu_seconds": 8.684000000869219e-06
+  },
+  "C2": {
+   "flag": false,
+   "t": 4.757107960398099,
+   "p_one_sided": 1.093620950324082e-06,
+   "lags": 7,
+   "days": 1278,
+   "cpu_seconds": 0.0008577469999977438
+  },
+  "C3": {
+   "flag": false,
+   "dsr": 0.9919566287124432,
+   "n_trials": 35,
+   "cpu_seconds": 0.003096749000000898
+  },
+  "C4": {
+   "flag": false,
+   "best_block_share": 0.3486034175870006,
+   "cpu_seconds": 9.057700000170144e-05
+  },
+  "C5": {
+   "flag": true,
+   "later_over_earlier_sharpe": 0.323610241693788,
+   "cpu_seconds": 9.01019999979269e-05
+  },
+  "C6": {
+   "flag": false,
+   "mean_difference": 26.909867904119732,
+   "ci95": [
+    15.650600594351378,
+    38.17941663682087
+   ],
+   "cpu_seconds": 0.02026391999999788
+  },
+  "C7": {
+   "flag": false,
+   "net_at_double_cost": 23220.34058358412,
+   "cpu_seconds": 2.2400000005973197e-06
+  },
+  "C8": {
+   "flag": false,
+   "net_on_next_data": 8973.083172960869,
+   "cpu_seconds": 1.4771000000024515e-05
+  }
+ }
+}
