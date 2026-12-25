@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import datetime as dt
 import gzip
-import hashlib
-import io
 import json
 import os
 import time
@@ -29,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+from ..numerics import file_sha256
 
 # The bucket behind this host serves the same files and checksums, for networks
 # that refuse data.binance.vision:
@@ -179,14 +179,6 @@ def default_study_dates() -> dict[str, list[str]]:
     }
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _download_file(
     url: str, dest: Path, timeout: float = 60.0, retries: int = 3
 ) -> Path:
@@ -267,12 +259,12 @@ def download_binance_um_archive(
 
     if not dest.exists():
         _download_file(url, dest)
-    actual_sha = _sha256_file(dest)
+    actual_sha = file_sha256(dest)
     if expected_sha is not None and actual_sha != expected_sha:
         # A stale or truncated file: large transfers can end early without an error
         dest.unlink(missing_ok=True)
         _download_file(url, dest)
-        actual_sha = _sha256_file(dest)
+        actual_sha = file_sha256(dest)
 
     if expected_sha is not None and actual_sha != expected_sha:
         dest.unlink(missing_ok=True)
@@ -792,8 +784,8 @@ def load_tardis_l2_day(
     if not tr_gz.exists():
         _download_file(tr_url, tr_gz, timeout=120.0)
 
-    b5_sha = _sha256_file(b5_gz)
-    tr_sha = _sha256_file(tr_gz)
+    b5_sha = file_sha256(b5_gz)
+    tr_sha = file_sha256(tr_gz)
     (
         q_ts,
         bp,
@@ -848,62 +840,6 @@ def load_tardis_l2_day(
     )
     _save_tape_npz(tape, npz_path, meta_path)
     return tape
-
-
-def parse_binance_bytes_for_test(
-    bt_csv_bytes: bytes,
-    at_csv_bytes: bytes,
-    *,
-    symbol: str = "BTCUSDT",
-    date: str = "2024-01-01",
-    quote_grid_ms: int = 100,
-) -> DayTape:
-    """In-memory ZIP round-trip helper for offline parser unit tests."""
-    spec = get_asset_spec(symbol)
-    bt_buf = io.BytesIO()
-    with zipfile.ZipFile(bt_buf, "w") as zf:
-        zf.writestr(f"{spec.symbol}-bookTicker-{date}.csv", bt_csv_bytes)
-    at_buf = io.BytesIO()
-    with zipfile.ZipFile(at_buf, "w") as zf:
-        zf.writestr(f"{spec.symbol}-aggTrades-{date}.csv", at_csv_bytes)
-    bt_buf.seek(0)
-    at_buf.seek(0)
-
-    # Write briefly via BytesIO-backed ZipFile by reusing pandas parsing logic
-    with zipfile.ZipFile(bt_buf) as zf:
-        name = zf.namelist()[0]
-        raw_df = pd.read_csv(zf.open(name))
-    q_ts = raw_df["transaction_time"].to_numpy(dtype=np.int64)
-    bp = raw_df["best_bid_price"].to_numpy(dtype=np.float64)
-    bq = raw_df["best_bid_qty"].to_numpy(dtype=np.float64)
-    ap = raw_df["best_ask_price"].to_numpy(dtype=np.float64)
-    aq = raw_df["best_ask_qty"].to_numpy(dtype=np.float64)
-    keep = _thin_quotes(q_ts, bp, bq, ap, aq, grid_ms=quote_grid_ms)
-
-    with zipfile.ZipFile(at_buf) as zf:
-        name = zf.namelist()[0]
-        t_df = pd.read_csv(zf.open(name))
-    t_ts = t_df["transact_time"].to_numpy(dtype=np.int64)
-    t_px = t_df["price"].to_numpy(dtype=np.float64)
-    t_qty = t_df["quantity"].to_numpy(dtype=np.float64)
-    ibm = t_df["is_buyer_maker"].astype(str).str.lower().to_numpy() == "true"
-    t_side = np.where(ibm, -1, 1).astype(np.int8)
-    t_ts, t_px, t_qty, t_side = _coalesce_trades(t_ts, t_px, t_qty, t_side)
-    return DayTape(
-        symbol=spec.symbol,
-        date=date,
-        source="binance_vision_um_test",
-        tick_size=spec.tick_size,
-        quote_ts_ms=q_ts[keep],
-        bid_px=bp[keep],
-        bid_qty=bq[keep],
-        ask_px=ap[keep],
-        ask_qty=aq[keep],
-        trade_ts_ms=t_ts,
-        trade_px=t_px,
-        trade_qty=t_qty,
-        trade_side=t_side,
-    )
 
 
 def make_synthetic_tape(

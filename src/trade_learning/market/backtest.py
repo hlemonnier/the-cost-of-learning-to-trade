@@ -14,8 +14,10 @@ import argparse
 import json
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
 
 import matplotlib
@@ -31,6 +33,7 @@ from .calibration import (
     calibrate_on_training_days,
 )
 from .data import (
+    DayTape,
     default_study_dates,
     load_binance_um_day,
     load_tardis_l2_day,
@@ -68,15 +71,11 @@ LATENCY_SWEEP_MS: tuple[int, ...] = (0, 20, 50, 100, 250)
 MAKER_FEE_SWEEP_BPS: tuple[float, ...] = (-0.5, 0.0, 1.0, 2.0)
 
 
-def _load_binance_worker(args: tuple[str, str, str, int]) -> tuple[str, str, dict]:
+def _load_day_worker(
+    loader: Callable[..., DayTape], args: tuple[str, str, str, int]
+) -> tuple[str, str, dict]:
     symbol, date, cache_dir, grid_ms = args
-    tape = load_binance_um_day(symbol, date, cache_dir=cache_dir, quote_grid_ms=grid_ms)
-    return symbol, date, dict(tape.provenance)
-
-
-def _load_tardis_worker(args: tuple[str, str, str, int]) -> tuple[str, str, dict]:
-    symbol, date, cache_dir, grid_ms = args
-    tape = load_tardis_l2_day(symbol, date, cache_dir=cache_dir, quote_grid_ms=grid_ms)
+    tape = loader(symbol, date, cache_dir=cache_dir, quote_grid_ms=grid_ms)
     return symbol, date, dict(tape.provenance)
 
 
@@ -842,13 +841,13 @@ def run_study(
     )
     with ThreadPoolExecutor(max_workers=max_download_workers) as pool:
         for i_bn, (sym, dt_str, prov) in enumerate(
-            pool.map(_load_binance_worker, bn_jobs), 1
+            pool.map(partial(_load_day_worker, load_binance_um_day), bn_jobs), 1
         ):
             provenance["binance_um"][f"{sym}_{dt_str}"] = prov
             if i_bn % 6 == 0 or i_bn == len(bn_jobs):
                 log(f"  Binance {i_bn}/{len(bn_jobs)} verified")
         for i_td, (sym, dt_str, prov) in enumerate(
-            pool.map(_load_tardis_worker, tardis_jobs), 1
+            pool.map(partial(_load_day_worker, load_tardis_l2_day), tardis_jobs), 1
         ):
             provenance["tardis_l2"][f"{sym}_{dt_str}"] = prov
             if i_td % 3 == 0 or i_td == len(tardis_jobs):

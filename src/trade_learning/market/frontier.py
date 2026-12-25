@@ -33,6 +33,7 @@ import time
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 
 import matplotlib
@@ -56,6 +57,7 @@ from .backtest import (
     _breakeven_maker_fee_from_rows,
     _calibration_to_dict,
     _compact_rows_to_results,
+    _load_day_worker,
     _private_likelihoods_to_dict,
 )
 from .calibration import (
@@ -662,14 +664,6 @@ def evaluate_frontier_cell_from_rows(
         max_reconciliation_err_bps_day=max_recon,
         crosses_breakeven=bool(mean_day > 0.0 and tot_net > 0.0),
     )
-
-
-def _download_worker(args: tuple[str, str, str, int]) -> tuple[str, str, dict]:
-    sym, d, cache_dir, grid_ms = args
-    tape = load_binance_um_day(
-        sym, d, cache_dir=cache_dir, quote_grid_ms=grid_ms, verify_checksum=True
-    )
-    return sym, d, dict(tape.provenance)
 
 
 def _select_validation_hyperparameters(
@@ -1550,7 +1544,9 @@ def run_multi_regime_frontier_study(
         flush=True,
     )
     with ThreadPoolExecutor(max_workers=max_download_workers) as pool:
-        for i_dl, (sym, d, prov) in enumerate(pool.map(_download_worker, dl_jobs), 1):
+        for i_dl, (sym, d, prov) in enumerate(
+            pool.map(partial(_load_day_worker, load_binance_um_day), dl_jobs), 1
+        ):
             provenance[f"{sym}_{d}"] = prov
             if i_dl % 30 == 0 or i_dl == len(dl_jobs):
                 print(

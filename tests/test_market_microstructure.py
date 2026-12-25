@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
@@ -22,11 +23,12 @@ from trade_learning.market.calibration import (
 from trade_learning.market.data import (
     ChecksumVerificationError,
     DayTape,
+    _parse_binance_agg_trades_zip,
+    _parse_binance_book_ticker_zip,
     download_binance_um_archive,
     load_binance_um_day,
     load_tardis_l2_day,
     make_synthetic_tape,
-    parse_binance_bytes_for_test,
 )
 from trade_learning.market.metrics import (
     compute_max_drawdown_bps,
@@ -51,7 +53,7 @@ from trade_learning.market.strategies import (
 )
 
 
-def test_binance_parser_sign_convention_and_coalescing() -> None:
+def test_binance_parser_sign_convention_and_coalescing(tmp_path: Path) -> None:
     """Verify is_buyer_maker -> aggressor sign (-1/+1) and lossless coalescing."""
     bt_csv = (
         b"update_id,best_bid_price,best_bid_qty,best_ask_price,best_ask_qty,"
@@ -68,14 +70,19 @@ def test_binance_parser_sign_convention_and_coalescing() -> None:
         b"2,100.0,2.5,2,2,1010,true\n"
         b"3,100.1,3.0,3,3,1030,false\n"
     )
-    tape = parse_binance_bytes_for_test(bt_csv, at_csv, symbol="ETHUSDT")
-    assert tape.symbol == "ETHUSDT"
+    for name, csv in (("quotes", bt_csv), ("trades", at_csv)):
+        with zipfile.ZipFile(tmp_path / f"{name}.zip", "w") as zf:
+            zf.writestr(f"{name}.csv", csv)
+    quote_ts, *_ = _parse_binance_book_ticker_zip(tmp_path / "quotes.zip")
+    trade_ts, _, trade_qty, trade_side, _ = _parse_binance_agg_trades_zip(
+        tmp_path / "trades.zip"
+    )
     # Coalesced two identical (1010, sell, 100.0) trades into qty=4.0
-    assert len(tape.trade_ts_ms) == 2
-    assert tape.trade_side.tolist() == [-1, 1]
-    assert np.allclose(tape.trade_qty, [4.0, 3.0])
+    assert len(trade_ts) == 2
+    assert trade_side.tolist() == [-1, 1]
+    assert np.allclose(trade_qty, [4.0, 3.0])
     # Price change at t=1050 must be retained despite same 100ms bucket
-    assert 1050 in tape.quote_ts_ms.tolist()
+    assert 1050 in quote_ts.tolist()
 
 
 def test_checksum_verification_rejects_corrupt_archive(
