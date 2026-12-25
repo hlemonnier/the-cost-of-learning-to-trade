@@ -1840,64 +1840,15 @@ PyObject* pack_replay_output(
 
 static PyObject* py_build_replay_index_raw(PyObject* self, PyObject* args) {
   (void)self;
-  PyObject* in_tuple = nullptr;
-  PyObject* out_tuple = nullptr;
-  if (!PyArg_ParseTuple(args, "OO", &in_tuple, &out_tuple)) {
-    return nullptr;
-  }
-
-  PyObject* o_qts = nullptr;
-  PyObject* o_qbp = nullptr;
-  PyObject* o_qbq = nullptr;
-  PyObject* o_qap = nullptr;
-  PyObject* o_qaq = nullptr;
-  PyObject* o_tts = nullptr;
-  PyObject* o_tpx = nullptr;
-  PyObject* o_tqty = nullptr;
-  PyObject* o_tside = nullptr;
-  double tick_size = 0.0;
+  PyObject* o_tape = nullptr;
   long long dec_ms_ll = 0;
-  if (!PyArg_ParseTuple(
-          in_tuple,
-          "OOOOOOOOOdL",
-          &o_qts,
-          &o_qbp,
-          &o_qbq,
-          &o_qap,
-          &o_qaq,
-          &o_tts,
-          &o_tpx,
-          &o_tqty,
-          &o_tside,
-          &tick_size,
-          &dec_ms_ll)) {
+  PyObject* out_tuple = nullptr;
+  if (!PyArg_ParseTuple(args, "OLO", &o_tape, &dec_ms_ll, &out_tuple)) {
     return nullptr;
   }
 
-  BufferView<int64_t> q_ts;
-  BufferView<double> q_bp;
-  BufferView<double> q_bq;
-  BufferView<double> q_ap;
-  BufferView<double> q_aq;
-  BufferView<int64_t> t_ts;
-  BufferView<double> t_px;
-  BufferView<double> t_qty;
-  BufferView<int8_t> t_side;
-  if (!q_ts.acquire_1d(o_qts, false, "quote_ts_ms")) return nullptr;
-  const int64_t nq = q_ts.size();
-  if (nq < 2) {
-    PyErr_SetString(PyExc_ValueError, "DayTape requires at least 2 quotes");
-    return nullptr;
-  }
-  if (!q_bp.acquire_1d(o_qbp, false, "bid_px", nq)) return nullptr;
-  if (!q_bq.acquire_1d(o_qbq, false, "bid_qty", nq)) return nullptr;
-  if (!q_ap.acquire_1d(o_qap, false, "ask_px", nq)) return nullptr;
-  if (!q_aq.acquire_1d(o_qaq, false, "ask_qty", nq)) return nullptr;
-  if (!t_ts.acquire_1d(o_tts, false, "trade_ts_ms")) return nullptr;
-  const int64_t nt = t_ts.size();
-  if (!t_px.acquire_1d(o_tpx, false, "trade_px", nt)) return nullptr;
-  if (!t_qty.acquire_1d(o_tqty, false, "trade_qty", nt)) return nullptr;
-  if (!t_side.acquire_1d(o_tside, false, "trade_side", nt)) return nullptr;
+  TapeView tape;
+  if (!parse_tape(o_tape, tape)) return nullptr;
 
   PyObject* o_dects = nullptr;
   PyObject* o_qidx = nullptr;
@@ -2008,15 +1959,17 @@ static PyObject* py_build_replay_index_raw(PyObject* self, PyObject* args) {
 
   Py_BEGIN_ALLOW_THREADS;
 
-  const int64_t* qts = q_ts.cdata();
-  const double* qbp = q_bp.cdata();
-  const double* qbq = q_bq.cdata();
-  const double* qap = q_ap.cdata();
-  const double* qaq = q_aq.cdata();
-  const int64_t* tts = t_ts.cdata();
-  const double* tpx = t_px.cdata();
-  const double* tqty = t_qty.cdata();
-  const int8_t* tside = t_side.cdata();
+  const int64_t nq = tape.nq;
+  const int64_t nt = tape.nt;
+  const int64_t* qts = tape.q_ts.cdata();
+  const double* qbp = tape.q_bp.cdata();
+  const double* qbq = tape.q_bq.cdata();
+  const double* qap = tape.q_ap.cdata();
+  const double* qaq = tape.q_aq.cdata();
+  const int64_t* tts = tape.t_ts.cdata();
+  const double* tpx = tape.t_px.cdata();
+  const double* tqty = tape.t_qty.cdata();
+  const int8_t* tside = tape.t_side.cdata();
 
   int64_t* dec = out_dects.data();
   int64_t* qidx = out_qidx.data();
@@ -2045,7 +1998,7 @@ static PyObject* py_build_replay_index_raw(PyObject* self, PyObject* args) {
 
   const int64_t t_start = qts[0];
   const int64_t t_end = qts[nq - 1];
-  const double inv_tick = 1.0 / tick_size;
+  const double inv_tick = 1.0 / tape.tick_size;
   constexpr double kInf = std::numeric_limits<double>::infinity();
 
   int64_t qi = 0;
@@ -2254,22 +2207,12 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
           &o_params)) {
     return nullptr;
   }
-  if (strat_code < 0 || strat_code > 5) {
-    PyErr_Format(PyExc_ValueError, "Unknown strategy_code: %d", strat_code);
-    return nullptr;
-  }
 
   CalibCpp cal;
   StrategyParamsCpp sp;
   HmmParamsCpp hp;
 
   if (strat_code >= 1) {
-    if (o_cal_scalars == Py_None || o_cal_alpha == Py_None || o_params == Py_None) {
-      PyErr_SetString(
-          PyExc_ValueError,
-          "Calibration and StrategyParams are required for strategy_code >= 1");
-      return nullptr;
-    }
     if (!PyArg_ParseTuple(
             o_cal_scalars,
             "dddd",
@@ -2309,10 +2252,6 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
   }
 
   if (strat_code >= 4) {
-    if (o_hmm == Py_None) {
-      PyErr_SetString(PyExc_ValueError, "HMM parameters required for M1/M2");
-      return nullptr;
-    }
     PyObject* o_om = nullptr;
     PyObject* o_os = nullptr;
     PyObject* o_pi = nullptr;
@@ -2964,11 +2903,9 @@ static PyObject* py_replay_reservation_schedule_raw(PyObject* self, PyObject* ar
     return nullptr;
   if (!hs_ask_v.acquire_1d(o_hs_ask, false, "half_spread_ask_bps", idx.n_steps))
     return nullptr;
-  if (o_ab_mode != Py_None &&
-      !ab_mode_v.acquire_1d(o_ab_mode, false, "allow_bid_mode", idx.n_steps))
+  if (!ab_mode_v.acquire_1d(o_ab_mode, false, "allow_bid_mode", idx.n_steps))
     return nullptr;
-  if (o_aa_mode != Py_None &&
-      !aa_mode_v.acquire_1d(o_aa_mode, false, "allow_ask_mode", idx.n_steps))
+  if (!aa_mode_v.acquire_1d(o_aa_mode, false, "allow_ask_mode", idx.n_steps))
     return nullptr;
 
   PyObject* o_tinv = nullptr;
@@ -3018,16 +2955,8 @@ static PyObject* py_replay_reservation_schedule_raw(PyObject* self, PyObject* ar
           const std::vector<MaturedMarkoutCpp>&) noexcept -> QuoteActionCpp {
         const double res_shift =
             base_res[k] - static_cast<double>(q) * inv_skew[k];
-        bool allow_bid = true;
-        if (ab_mode != nullptr) {
-          const int8_t m = ab_mode[k];
-          allow_bid = (m == 1) || (m == 2 && q < 0);
-        }
-        bool allow_ask = true;
-        if (aa_mode != nullptr) {
-          const int8_t m = aa_mode[k];
-          allow_ask = (m == 1) || (m == 2 && q > 0);
-        }
+        const bool allow_bid = ab_mode[k] == 1 || (ab_mode[k] == 2 && q < 0);
+        const bool allow_ask = aa_mode[k] == 1 || (aa_mode[k] == 2 && q > 0);
         int taker_clips = 0;
         const int abs_q = (q >= 0) ? q : -q;
         if (abs_q >= emerg_thresh) {

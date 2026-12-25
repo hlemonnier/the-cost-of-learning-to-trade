@@ -61,6 +61,18 @@ def _require_ext() -> object:
     return _fast_replay
 
 
+def _optional(values: np.ndarray | None, dtype: type) -> np.ndarray | None:
+    return None if values is None else np.ascontiguousarray(values, dtype=dtype)
+
+
+def _trace_buffers(
+    cfg: ReplayConfig, n_steps: int
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+    if not cfg.record_trace:
+        return None, None
+    return np.empty(n_steps, dtype=np.float64), np.empty(n_steps, dtype=np.float64)
+
+
 def _pack_tape(tape: DayTape) -> tuple[object, ...]:
     if tape.has_l2:
         l2_bp = np.ascontiguousarray(tape.l2_bid_px, dtype=np.float64)
@@ -335,19 +347,6 @@ def build_replay_index_cpp(
     out_fts = np.empty(n_steps, dtype=np.int64)
     out_fte = np.empty(n_steps, dtype=np.int64)
 
-    in_tuple = (
-        np.ascontiguousarray(tape.quote_ts_ms, dtype=np.int64),
-        np.ascontiguousarray(tape.bid_px, dtype=np.float64),
-        np.ascontiguousarray(tape.bid_qty, dtype=np.float64),
-        np.ascontiguousarray(tape.ask_px, dtype=np.float64),
-        np.ascontiguousarray(tape.ask_qty, dtype=np.float64),
-        np.ascontiguousarray(tape.trade_ts_ms, dtype=np.int64),
-        np.ascontiguousarray(tape.trade_px, dtype=np.float64),
-        np.ascontiguousarray(tape.trade_qty, dtype=np.float64),
-        np.ascontiguousarray(tape.trade_side, dtype=np.int8),
-        float(tape.tick_size),
-        int(decision_interval_ms),
-    )
     out_tuple = (
         out_decision_ts,
         out_q_idx,
@@ -374,7 +373,7 @@ def build_replay_index_cpp(
         out_fts,
         out_fte,
     )
-    ext.build_replay_index_raw(in_tuple, out_tuple)
+    ext.build_replay_index_raw(_pack_tape(tape), int(decision_interval_ms), out_tuple)
 
     return ReplayIndex(
         tape=tape,
@@ -472,19 +471,10 @@ def replay_strategy_cpp(
         code, calibration, params
     )
 
-    ea_arr = (
-        np.ascontiguousarray(extra_alpha_bps, dtype=np.float64)
-        if extra_alpha_bps is not None
-        else None
-    )
-    dir_arr = (
-        np.ascontiguousarray(dir_signal, dtype=np.float64)
-        if dir_signal is not None
-        else None
-    )
+    ea_arr = _optional(extra_alpha_bps, np.float64)
+    dir_arr = _optional(dir_signal, np.float64)
 
-    trace_inv = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
-    trace_mtm = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
+    trace_inv, trace_mtm = _trace_buffers(cfg, n_steps)
     beliefs_arr = (
         np.empty((n_steps, 3), dtype=np.float64)
         if (record_beliefs and code >= 4)
@@ -546,29 +536,12 @@ def replay_precomputed_quotes_cpp(
 
     bpx_arr = np.ascontiguousarray(bid_px, dtype=np.float64)
     apx_arr = np.ascontiguousarray(ask_px, dtype=np.float64)
-    qb_arr = (
-        np.ascontiguousarray(quote_bid, dtype=np.int8)
-        if quote_bid is not None
-        else None
-    )
-    qa_arr = (
-        np.ascontiguousarray(quote_ask, dtype=np.int8)
-        if quote_ask is not None
-        else None
-    )
-    can_arr = (
-        np.ascontiguousarray(cancel_flag, dtype=np.int8)
-        if cancel_flag is not None
-        else None
-    )
-    tk_arr = (
-        np.ascontiguousarray(taker_clips, dtype=np.int32)
-        if taker_clips is not None
-        else None
-    )
+    qb_arr = _optional(quote_bid, np.int8)
+    qa_arr = _optional(quote_ask, np.int8)
+    can_arr = _optional(cancel_flag, np.int8)
+    tk_arr = _optional(taker_clips, np.int32)
 
-    trace_inv = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
-    trace_mtm = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
+    trace_inv, trace_mtm = _trace_buffers(cfg, n_steps)
 
     raw = ext.replay_precomputed_quotes_raw(
         _pack_tape(index.tape),
@@ -586,8 +559,8 @@ def replay_reservation_schedule_cpp(
     inv_skew_bps_per_clip: np.ndarray,
     half_spread_bid_bps: np.ndarray,
     half_spread_ask_bps: np.ndarray,
-    allow_bid_mode: np.ndarray | None = None,
-    allow_ask_mode: np.ndarray | None = None,
+    allow_bid_mode: np.ndarray,
+    allow_ask_mode: np.ndarray,
     *,
     emergency_taker_frac: float = 1.1,
     config: ReplayConfig | None = None,
@@ -613,19 +586,10 @@ def replay_reservation_schedule_cpp(
     inv_skew_arr = np.ascontiguousarray(inv_skew_bps_per_clip, dtype=np.float64)
     hs_bid_arr = np.ascontiguousarray(half_spread_bid_bps, dtype=np.float64)
     hs_ask_arr = np.ascontiguousarray(half_spread_ask_bps, dtype=np.float64)
-    ab_arr = (
-        np.ascontiguousarray(allow_bid_mode, dtype=np.int8)
-        if allow_bid_mode is not None
-        else None
-    )
-    aa_arr = (
-        np.ascontiguousarray(allow_ask_mode, dtype=np.int8)
-        if allow_ask_mode is not None
-        else None
-    )
+    ab_arr = np.ascontiguousarray(allow_bid_mode, dtype=np.int8)
+    aa_arr = np.ascontiguousarray(allow_ask_mode, dtype=np.int8)
 
-    trace_inv = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
-    trace_mtm = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
+    trace_inv, trace_mtm = _trace_buffers(cfg, n_steps)
 
     raw = ext.replay_reservation_schedule_raw(
         _pack_tape(index.tape),
