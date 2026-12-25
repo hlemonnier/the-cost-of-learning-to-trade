@@ -149,6 +149,8 @@ python -m trade_learning.run --profile full \
   --cache outputs/control_cache/reproduction_full
 ```
 
+On Linux, 88 of the 90 published pilots in `outputs/full/pilot_fits.json` are reproduced bit for bit; pilots `03_01` and `08_02` differ.
+
 ### Uniform-grid reference
 
 The standard full profile uses 321 Chebyshev–Lobatto belief points and 81 requested quadrature points. To check the earlier numerical resolution with the current model, add `--uniform-reference`. It uses a uniform grid and disables early stopping in backward induction. It leaves the seed streams, policies, environments and episode budgets unchanged.

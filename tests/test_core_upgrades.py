@@ -37,6 +37,7 @@ from trade_learning.policies import (
     CANDIDATE_THETA,
     AdaptiveGridPolicy,
     BeliefUCBPolicy,
+    FullInformationReference,
     GridPolicy,
     PeriodicProbePolicy,
     TableBank,
@@ -214,6 +215,15 @@ class TestStatisticsUpgrades(unittest.TestCase):
             est = rao_blackwell_paired_estimate(m_act, m_noi, n_resamples=500, seed=3)
             self.assertGreater(est["variance_reduction_factor"], 3.0)
             self.assertGreater(est["se_reduction_factor"], 1.7)
+
+            # The regime-observing reference must also earn its own planned value.
+            reference = FullInformationReference(0.35, 0.02, bank)
+            env = BatchedEnvironment(tapes, qmax=3)
+            for t in range(20):
+                env.step(reference.choose(env.observe(), tapes.h[:, t]))
+            rb_full = env.finalize()["rao_blackwell_objective"]
+            v_full = solve_control(0.35, 0.02, 20, 3, 65, 31, "full").initial_value()
+            self.assertLess(abs(np.mean(rb_full) - v_full), 3.5 * np.std(rb_full, ddof=1) / np.sqrt(1500))
 
 
 class TestTheoryLowerBound(unittest.TestCase):
