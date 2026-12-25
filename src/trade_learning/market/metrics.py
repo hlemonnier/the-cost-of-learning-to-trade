@@ -190,8 +190,6 @@ def summarize_strategy_results(
     computing Sharpe, Sortino, drawdown, and Newey-West HAC standard errors.
     """
     res_list = sorted(results, key=lambda r: (r.date, r.symbol))
-    if not res_list:
-        raise ValueError("summarize_strategy_results requires at least one result")
     strat_name = res_list[0].strategy
 
     if cluster_by_date:

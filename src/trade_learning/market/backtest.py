@@ -15,7 +15,7 @@ import json
 import time
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import matplotlib
@@ -402,8 +402,7 @@ def generate_figures(
     oos_summaries_port: list[StrategySummary],
     latency_rows: list[dict[str, object]],
     fee_rows: list[dict[str, object]],
-    opt_rows: list[dict[str, object]],
-    case_study: dict[str, object] | None = None,
+    case_study: dict[str, object],
 ) -> list[str]:
     """Generate clean, publication-grade microstructure figures (<2 MB total)."""
     out_fig_dir.mkdir(parents=True, exist_ok=True)
@@ -436,6 +435,12 @@ def generate_figures(
         "M2_ExecFeedbackHMM_CJ": "M2 Pub+Priv HMM",
     }
     saved: list[str] = []
+
+    def save(fig: plt.Figure, name: str) -> None:
+        path = out_fig_dir / name
+        fig.savefig(path)
+        plt.close(fig)
+        saved.append(str(path))
 
     # ---- Figure 1: Markout Decay Curves & Asymmetric Toxicity Regimes ----
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.2, 4.3))
@@ -501,10 +506,7 @@ def generate_figures(
     )
     ax2.legend(frameon=False, fontsize=8.2, loc="upper left")
     fig.tight_layout()
-    p1 = out_fig_dir / "fig1_markout_asymmetry.png"
-    fig.savefig(p1)
-    plt.close(fig)
-    saved.append(str(p1))
+    save(fig, "fig1_markout_asymmetry.png")
 
     # ---- Figure 2: Cumulative OOS Portfolio PnL & Waterfall Attribution ----
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.4))
@@ -513,8 +515,6 @@ def generate_figures(
     x_d = np.arange(len(dates_sorted))
     for st in STRATEGY_ORDER:
         sub = df_oos[df_oos["strategy"] == st]
-        if sub.empty:
-            continue
         day_mean = sub.groupby("date")["net_pnl_bps_day"].mean().reindex(dates_sorted)
         cum = np.cumsum(day_mean.to_numpy(dtype=np.float64))
         ax1.plot(
@@ -582,10 +582,7 @@ def generate_figures(
         ncol=2,
     )
     fig.tight_layout()
-    p2 = out_fig_dir / "fig2_oos_pnl_waterfall.png"
-    fig.savefig(p2)
-    plt.close(fig)
-    saved.append(str(p2))
+    save(fig, "fig2_oos_pnl_waterfall.png")
 
     # ---- Figure 3: Latency Half-Life & Maker-Fee / Fill-Bound Sensitivity ----
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.4, 4.4))
@@ -641,8 +638,6 @@ def generate_figures(
         df_fee = pd.DataFrame(fee_rows)
         for st in STRATEGY_ORDER:
             sub = df_fee[df_fee["strategy"] == st]
-            if sub.empty:
-                continue
             ax2.plot(
                 sub["maker_fee_bps"].to_numpy(dtype=float),
                 sub["mean_net_pnl_bps_day"].to_numpy(dtype=float),
@@ -658,73 +653,66 @@ def generate_figures(
         ax2.set_title("Maker-Fee Tier Sensitivity (50 ms Conservative)")
         ax2.legend(frameon=False, fontsize=7.8, loc="lower left")
     fig.tight_layout()
-    p3 = out_fig_dir / "fig3_latency_fee_sensitivity.png"
-    fig.savefig(p3)
-    plt.close(fig)
-    saved.append(str(p3))
+    save(fig, "fig3_latency_fee_sensitivity.png")
 
     # ---- Figure 4: Intraday HMM Regime Dynamics Case Study ----
-    if case_study is not None:
-        fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(10.5, 6.8), sharex=True)
-        hrs = np.asarray(case_study["hours"], dtype=np.float64)
-        mid = np.asarray(case_study["mid_px"], dtype=np.float64)
-        p_tox_m1 = np.asarray(case_study["p_toxic_m1"], dtype=np.float64)
-        p_tox_m2 = np.asarray(case_study["p_toxic_m2"], dtype=np.float64)
-        vol_10s = np.asarray(case_study["sigma_10s"], dtype=np.float64)
+    fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(10.5, 6.8), sharex=True)
+    hrs = np.asarray(case_study["hours"], dtype=np.float64)
+    mid = np.asarray(case_study["mid_px"], dtype=np.float64)
+    p_tox_m1 = np.asarray(case_study["p_toxic_m1"], dtype=np.float64)
+    p_tox_m2 = np.asarray(case_study["p_toxic_m2"], dtype=np.float64)
+    vol_10s = np.asarray(case_study["sigma_10s"], dtype=np.float64)
 
-        ax1.plot(hrs, mid, color="#111827", linewidth=1.2)
-        ax1.set_ylabel(f"{case_study['symbol']} Mid")
-        ax1.set_title(
-            f"Intraday Regime Dynamics — {case_study['symbol']} ({case_study['date']})"
-        )
+    ax1.plot(hrs, mid, color="#111827", linewidth=1.2)
+    ax1.set_ylabel(f"{case_study['symbol']} Mid")
+    ax1.set_title(
+        f"Intraday Regime Dynamics — {case_study['symbol']} ({case_study['date']})"
+    )
 
-        # Smooth 10-minute rolling average for legible intraday regime trace
-        win = min(10, max(1, len(p_tox_m1) // 20))
-        kern = np.ones(win, dtype=np.float64) / win
-        p_m1_s = np.convolve(p_tox_m1, kern, mode="same")
-        p_m2_s = np.convolve(p_tox_m2, kern, mode="same")
-        ax2.fill_between(
-            hrs, 0.0, p_m1_s, color="#0f766e", alpha=0.35, label="M1 P(Toxic) [10m]"
-        )
-        ax2.plot(
+    # Smooth 10-minute rolling average for legible intraday regime trace
+    win = min(10, max(1, len(p_tox_m1) // 20))
+    kern = np.ones(win, dtype=np.float64) / win
+    p_m1_s = np.convolve(p_tox_m1, kern, mode="same")
+    p_m2_s = np.convolve(p_tox_m2, kern, mode="same")
+    ax2.fill_between(
+        hrs, 0.0, p_m1_s, color="#0f766e", alpha=0.35, label="M1 P(Toxic) [10m]"
+    )
+    ax2.plot(
+        hrs,
+        p_m2_s,
+        color="#dc2626",
+        linewidth=1.3,
+        alpha=0.88,
+        label="M2 P(Toxic) [10m]",
+    )
+    ax2.set_ylabel("P(Toxic-Sweep)")
+    ax2.set_ylim(-0.02, 1.05)
+    ax2_r = ax2.twinx()
+    ax2_r.plot(
+        hrs,
+        vol_10s,
+        color="#6b7280",
+        linewidth=0.7,
+        alpha=0.5,
+        label="10s Vol (bps)",
+    )
+    ax2_r.set_ylabel("10s Vol (bps/sqrt(s))", color="#6b7280")
+    ax2.legend(frameon=False, fontsize=8.0, loc="upper left")
+
+    for st, series in case_study["mtm_bps"].items():
+        ax3.plot(
             hrs,
-            p_m2_s,
-            color="#dc2626",
-            linewidth=1.3,
-            alpha=0.88,
-            label="M2 P(Toxic) [10m]",
+            np.asarray(series, dtype=np.float64),
+            linewidth=1.6,
+            label=short_lbl.get(st, st),
+            color=colors.get(st, "#333333"),
         )
-        ax2.set_ylabel("P(Toxic-Sweep)")
-        ax2.set_ylim(-0.02, 1.05)
-        ax2_r = ax2.twinx()
-        ax2_r.plot(
-            hrs,
-            vol_10s,
-            color="#6b7280",
-            linewidth=0.7,
-            alpha=0.5,
-            label="10s Vol (bps)",
-        )
-        ax2_r.set_ylabel("10s Vol (bps/sqrt(s))", color="#6b7280")
-        ax2.legend(frameon=False, fontsize=8.0, loc="upper left")
-
-        for st, series in case_study["mtm_bps"].items():
-            ax3.plot(
-                hrs,
-                np.asarray(series, dtype=np.float64),
-                linewidth=1.6,
-                label=short_lbl.get(st, st),
-                color=colors.get(st, "#333333"),
-            )
-        ax3.axhline(0.0, color="#111827", linestyle="--", linewidth=0.8)
-        ax3.set_xlabel("UTC Hour")
-        ax3.set_ylabel("Cumulative Intraday MTM (bps)")
-        ax3.legend(frameon=False, fontsize=8.0, loc="best")
-        fig.tight_layout()
-        p4 = out_fig_dir / "fig4_hmm_regime_dynamics.png"
-        fig.savefig(p4)
-        plt.close(fig)
-        saved.append(str(p4))
+    ax3.axhline(0.0, color="#111827", linestyle="--", linewidth=0.8)
+    ax3.set_xlabel("UTC Hour")
+    ax3.set_ylabel("Cumulative Intraday MTM (bps)")
+    ax3.legend(frameon=False, fontsize=8.0, loc="best")
+    fig.tight_layout()
+    save(fig, "fig4_hmm_regime_dynamics.png")
 
     return saved
 
@@ -744,16 +732,7 @@ def _build_intraday_case_study(
         symbol, date, cache_dir=cache_dir, quote_grid_ms=quote_grid_ms
     )
     idx = build_replay_index(tape, cfg.decision_interval_ms)
-    trace_cfg = ReplayConfig(
-        decision_interval_ms=cfg.decision_interval_ms,
-        latency_ms=cfg.latency_ms,
-        fill_model=cfg.fill_model,
-        maker_fee_bps=cfg.maker_fee_bps,
-        taker_fee_bps=cfg.taker_fee_bps,
-        order_notional_usd=cfg.order_notional_usd,
-        max_inventory_clips=cfg.max_inventory_clips,
-        record_trace=True,
-    )
+    trace_cfg = replace(cfg, record_trace=True)
     ladder = build_strategy_ladder(
         cal,
         params=strat_params,
@@ -769,8 +748,6 @@ def _build_intraday_case_study(
     }
     stride = 60  # 1-minute plotting resolution (1,440 points/day)
     mtm_bps: dict[str, list[float]] = {}
-    p_tox_m1 = np.zeros(len(idx.decision_ts), dtype=np.float64)
-    p_tox_m2 = np.zeros(len(idx.decision_ts), dtype=np.float64)
     for strat in ladder:
         if strat.name not in keep:
             continue
@@ -854,6 +831,9 @@ def run_study(
         (s, d, cache_str, quote_grid_ms) for s in symbols for d in splits["tardis_l2"]
     ]
 
+    def log(message: str) -> None:
+        print(f"[market] {message} ({time.perf_counter() - t_start:.1f}s)", flush=True)
+
     provenance: dict[str, dict[str, dict]] = {"binance_um": {}, "tardis_l2": {}}
     print(
         f"[market] Phase 1/5: downloading & verifying {len(bn_jobs)} Binance UM "
@@ -866,25 +846,14 @@ def run_study(
         ):
             provenance["binance_um"][f"{sym}_{dt_str}"] = prov
             if i_bn % 6 == 0 or i_bn == len(bn_jobs):
-                print(
-                    f"[market]   Binance {i_bn}/{len(bn_jobs)} verified "
-                    f"({time.perf_counter() - t_start:.1f}s)",
-                    flush=True,
-                )
+                log(f"  Binance {i_bn}/{len(bn_jobs)} verified")
         for i_td, (sym, dt_str, prov) in enumerate(
             pool.map(_load_tardis_worker, tardis_jobs), 1
         ):
             provenance["tardis_l2"][f"{sym}_{dt_str}"] = prov
             if i_td % 3 == 0 or i_td == len(tardis_jobs):
-                print(
-                    f"[market]   Tardis L2 {i_td}/{len(tardis_jobs)} loaded "
-                    f"({time.perf_counter() - t_start:.1f}s)",
-                    flush=True,
-                )
-    print(
-        f"[market] Phase 1/5 complete ({time.perf_counter() - t_start:.1f}s)",
-        flush=True,
-    )
+                log(f"  Tardis L2 {i_td}/{len(tardis_jobs)} loaded")
+    log("Phase 1/5 complete")
 
     # 2. Strictly train-only calibration per symbol
     calibrations: dict[str, MarketCalibration] = {}
@@ -917,13 +886,7 @@ def run_study(
         maker_fee_bps=maker_fee_bps,
         taker_fee_bps=taker_fee_bps,
     )
-    opt_cfg = ReplayConfig(
-        decision_interval_ms=1_000,
-        latency_ms=base_latency_ms,
-        fill_model="optimistic",
-        maker_fee_bps=maker_fee_bps,
-        taker_fee_bps=taker_fee_bps,
-    )
+    opt_cfg = replace(base_cfg, fill_model="optimistic")
 
     # 3. Validation-only selection of shared risk-aversion parameter gamma
     print(
@@ -938,11 +901,7 @@ def run_study(
     else:
         frozen_params = StrategyParams()
         val_selection = [{"gamma": frozen_params.gamma, "mode": "smoke_default"}]
-    print(
-        f"[market] Phase 2/5 complete: frozen gamma={frozen_params.gamma} "
-        f"({time.perf_counter() - t_start:.1f}s)",
-        flush=True,
-    )
+    log(f"Phase 2/5 complete: frozen gamma={frozen_params.gamma}")
 
     # 3b. M2's private likelihood, fitted on the fills M1 gets over Train days
     m2_jobs = [
@@ -961,11 +920,7 @@ def run_study(
     ]
     with ProcessPoolExecutor(max_workers=max_replay_workers) as pool:
         m2_calibrations = dict(pool.map(_private_likelihood_worker, m2_jobs))
-    print(
-        f"[market]   private likelihood of M2 fitted "
-        f"({time.perf_counter() - t_start:.1f}s)",
-        flush=True,
-    )
+    log("  private likelihood of M2 fitted")
 
     # 4. Walk-forward OOS evaluation (conservative + optimistic) in parallel
     oos_cons_jobs = [
@@ -1082,30 +1037,18 @@ def run_study(
     with ProcessPoolExecutor(max_workers=max_replay_workers) as pool:
         for batch in pool.map(_replay_day_worker, oos_cons_jobs):
             oos_cons_rows.extend(batch)
-        print(
-            f"[market]   OOS conservative done ({time.perf_counter() - t_start:.1f}s)",
-            flush=True,
-        )
+        log("  OOS conservative done")
         for batch in pool.map(_replay_day_worker, oos_opt_jobs):
             oos_opt_rows.extend(batch)
-        print(
-            f"[market]   OOS optimistic done ({time.perf_counter() - t_start:.1f}s)",
-            flush=True,
-        )
+        log("  OOS optimistic done")
         for batch in pool.map(_replay_day_worker, lat_jobs):
             lat_rows.extend(batch)
-        print(
-            f"[market]   Latency sweep done ({time.perf_counter() - t_start:.1f}s)",
-            flush=True,
-        )
+        log("  Latency sweep done")
         for batch in pool.map(_replay_day_worker, tardis_cons_jobs):
             tardis_cons_rows.extend(batch)
         for batch in pool.map(_replay_day_worker, tardis_opt_jobs):
             tardis_opt_rows.extend(batch)
-        print(
-            f"[market] Phase 3/5 complete ({time.perf_counter() - t_start:.1f}s)",
-            flush=True,
-        )
+        log("Phase 3/5 complete")
 
     # Combine base latency rows into latency sweep rows
     for r in oos_cons_rows:
@@ -1197,8 +1140,6 @@ def run_study(
     fee_sweep_rows: list[dict[str, object]] = []
     for st in STRATEGY_ORDER:
         sub_raw = [r for r in oos_cons_rows if r["strategy"] == st]
-        if not sub_raw:
-            continue
         for mf in MAKER_FEE_SWEEP_BPS:
             rec = _fee_tier_pnl_from_rows(sub_raw, mf)
             rec["strategy"] = st
@@ -1249,33 +1190,17 @@ def run_study(
     # Figures (include Aug 17 flash-crash BTCUSDT intraday case study in full mode)
     figures: list[str] = []
     if run_figures:
-        case_study = None
-        if (
-            mode == "full"
-            and "BTCUSDT" in calibrations
-            and "2023-08-17" in splits["oos"]
-        ):
-            case_study = _build_intraday_case_study(
-                "BTCUSDT",
-                "2023-08-17",
-                calibrations["BTCUSDT"],
-                m2_calibrations["BTCUSDT", "conservative"],
-                frozen_params,
-                base_cfg,
-                cache_dir=cache_str,
-                quote_grid_ms=quote_grid_ms,
-            )
-        elif mode == "smoke":
-            case_study = _build_intraday_case_study(
-                symbols[0],
-                splits["oos"][0],
-                calibrations[symbols[0]],
-                m2_calibrations[symbols[0], "conservative"],
-                frozen_params,
-                base_cfg,
-                cache_dir=cache_str,
-                quote_grid_ms=quote_grid_ms,
-            )
+        case_date = "2023-08-17" if mode == "full" else splits["oos"][0]
+        case_study = _build_intraday_case_study(
+            symbols[0],
+            case_date,
+            calibrations[symbols[0]],
+            m2_calibrations[symbols[0], "conservative"],
+            frozen_params,
+            base_cfg,
+            cache_dir=cache_str,
+            quote_grid_ms=quote_grid_ms,
+        )
         figures = generate_figures(
             out_fig_dir=out_path / "figures",
             calibrations=calibrations,
@@ -1283,7 +1208,6 @@ def run_study(
             oos_summaries_port=port_cons_summaries,
             latency_rows=lat_rows,
             fee_rows=fee_sweep_rows,
-            opt_rows=oos_opt_rows,
             case_study=case_study,
         )
 
