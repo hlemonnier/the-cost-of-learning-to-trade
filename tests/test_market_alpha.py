@@ -336,7 +336,6 @@ def test_m4_asymmetric_one_sided_pull_and_inventory_unwind() -> None:
             inventory_clips=q,
             max_inventory_clips=10,
             clip_qty=5.0,
-            time_remaining_frac=0.9,
         )
 
     # Flat inventory on strong bullish sweep: pull exposed ASK, keep safe BID

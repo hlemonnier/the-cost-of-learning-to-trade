@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
 import numpy as np
@@ -96,7 +96,6 @@ class MarketSnapshot:
     inventory_clips: int  # position rounded to whole clips, halves away from zero
     max_inventory_clips: int
     clip_qty: float
-    time_remaining_frac: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -571,11 +570,7 @@ def run_replay(
     if backend not in ("auto", "cpp", "python"):
         raise ValueError(f"Unsupported backend: {backend!r}")
     cfg = config or ReplayConfig()
-    if backend == "cpp":
-        return native.run_strategy_object_cpp(
-            index, strategy, cfg, record_fills=record_fills
-        )
-    if (
+    if backend == "cpp" or (
         backend == "auto"
         and native.HAS_CPP_EXT
         and native.can_accelerate_strategy(strategy)
@@ -604,14 +599,9 @@ def run_replay(
     q_aq = tape.ask_qty
     q_mid = 0.5 * (q_bp + q_ap)
     t_ts = tape.trade_ts_ms
-    t_px = tape.trade_px
-    t_qty = tape.trade_qty
-    t_side = tape.trade_side
-    t_ts_l: list[int] = t_ts.tolist()
-    t_px_l: list[float] = t_px.tolist()
-    t_qty_l: list[float] = t_qty.tolist()
-    t_side_l: list[int] = t_side.tolist()
-    trades_l = (t_ts_l, t_px_l, t_qty_l, t_side_l)
+    trades_l = tuple(
+        a.tolist() for a in (t_ts, tape.trade_px, tape.trade_qty, tape.trade_side)
+    )
     q_ts_l: list[int] = q_ts.tolist()
     q_bp_l: list[float] = q_bp.tolist()
     q_ap_l: list[float] = q_ap.tolist()
@@ -670,22 +660,6 @@ def run_replay(
     trace_mtm = np.empty(n_steps, dtype=np.float64) if cfg.record_trace else None
 
     dec_ts = index.decision_ts
-    bp_arr = index.bid_px
-    bq_arr = index.bid_qty
-    ap_arr = index.ask_px
-    aq_arr = index.ask_qty
-    mid_arr = index.mid_px
-    spr_px_arr = index.spread_px
-    spr_bps_arr = index.spread_bps
-    l1_arr = index.l1_imbalance
-    micro_arr = index.microprice_skew_bps
-    ret_arr = index.mid_ret_bps
-    bv_arr = index.buy_vol
-    sv_arr = index.sell_vol
-    tc_arr = index.trade_count
-    vi_arr = index.vol_imbalance
-    sw_arr = index.sweep_intensity_ticks
-    imp_arr = index.public_1s_impact_bps
     fwd_tr_s = index._fwd_tr_start
     fwd_tr_e = index._fwd_tr_end
 
@@ -694,7 +668,6 @@ def run_replay(
     qmax = cfg.max_inventory_clips
     conservative = cfg.fill_model == "conservative"
     q_keep_frac = 1.0 - cfg.queue_cancel_fraction
-    inv_n = 1.0 / n_steps
     has_lat = cfg.latency_ms > 0
     fb_mk_ms = cfg.feedback_markout_ms
 
@@ -803,45 +776,33 @@ def run_replay(
                 )
             )
 
+        fb_for_step = prev_feedback
         if matured_list:
-            fb_for_step = PrivateExecutionFeedback(
-                submitted_bid=prev_feedback.submitted_bid,
-                submitted_ask=prev_feedback.submitted_ask,
-                bid_depth_bps=prev_feedback.bid_depth_bps,
-                ask_depth_bps=prev_feedback.ask_depth_bps,
-                filled_bid=prev_feedback.filled_bid,
-                filled_ask=prev_feedback.filled_ask,
-                bid_pickoff=prev_feedback.bid_pickoff,
-                ask_pickoff=prev_feedback.ask_pickoff,
-                matured_markouts=tuple(matured_list),
-            )
-        else:
-            fb_for_step = prev_feedback
+            fb_for_step = replace(prev_feedback, matured_markouts=tuple(matured_list))
 
         snap = MarketSnapshot(
             step=k,
             ts_ms=ts_k,
-            bid_px=float(bp_arr[k]),
-            bid_qty=float(bq_arr[k]),
-            ask_px=float(ap_arr[k]),
-            ask_qty=float(aq_arr[k]),
-            mid_px=float(mid_arr[k]),
-            spread_px=float(spr_px_arr[k]),
-            spread_bps=float(spr_bps_arr[k]),
+            bid_px=float(index.bid_px[k]),
+            bid_qty=float(index.bid_qty[k]),
+            ask_px=float(index.ask_px[k]),
+            ask_qty=float(index.ask_qty[k]),
+            mid_px=float(index.mid_px[k]),
+            spread_px=float(index.spread_px[k]),
+            spread_bps=float(index.spread_bps[k]),
             tick_size=tick,
-            l1_imbalance=float(l1_arr[k]),
-            microprice_skew_bps=float(micro_arr[k]),
-            mid_ret_bps=float(ret_arr[k]),
-            buy_vol=float(bv_arr[k]),
-            sell_vol=float(sv_arr[k]),
-            trade_count=int(tc_arr[k]),
-            vol_imbalance=float(vi_arr[k]),
-            sweep_intensity_ticks=float(sw_arr[k]),
-            public_1s_impact_bps=float(imp_arr[k]),
+            l1_imbalance=float(index.l1_imbalance[k]),
+            microprice_skew_bps=float(index.microprice_skew_bps[k]),
+            mid_ret_bps=float(index.mid_ret_bps[k]),
+            buy_vol=float(index.buy_vol[k]),
+            sell_vol=float(index.sell_vol[k]),
+            trade_count=int(index.trade_count[k]),
+            vol_imbalance=float(index.vol_imbalance[k]),
+            sweep_intensity_ticks=float(index.sweep_intensity_ticks[k]),
+            public_1s_impact_bps=float(index.public_1s_impact_bps[k]),
             inventory_clips=_whole_clips(pos),
             max_inventory_clips=qmax,
             clip_qty=clip_qty,
-            time_remaining_frac=max(0.0, (n_steps - 1 - k) * inv_n),
         )
 
         inv_abs_sum += abs(pos)
@@ -849,7 +810,7 @@ def run_replay(
             max_abs_inv = abs(pos)
         if trace_inv is not None and trace_mtm is not None:
             trace_inv[k] = pos
-            trace_mtm[k] = running_cash_usd + pos * clip_qty * float(mid_arr[k])
+            trace_mtm[k] = running_cash_usd + pos * clip_qty * float(index.mid_px[k])
 
         action = strategy.on_step(snap, fb_for_step)
 

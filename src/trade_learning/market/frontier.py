@@ -235,7 +235,6 @@ def build_m3_m4_reservation_schedules(
             inventory_clips=0,
             max_inventory_clips=10,
             clip_qty=1.0,
-            time_remaining_frac=0.0,
         )
         flt.update(snap, empty_fb)
 

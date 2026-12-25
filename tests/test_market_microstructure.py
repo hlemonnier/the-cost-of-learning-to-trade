@@ -578,7 +578,6 @@ def test_calibration_hmm_and_extreme_shock_stability() -> None:
         inventory_clips=0,
         max_inventory_clips=10,
         clip_qty=0.25,
-        time_remaining_frac=0.9,
     )
     fb = PrivateExecutionFeedback(
         submitted_bid=True,
