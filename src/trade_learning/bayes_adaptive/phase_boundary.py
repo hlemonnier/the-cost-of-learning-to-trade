@@ -445,33 +445,29 @@ def default_phase_boundary_cases(smoke: bool = False) -> list[RegimeCase]:
     ]
 
 
-def _solve_phase_case(
-    args: tuple[RegimeCase, int, int, int, int, int, str, int],
-) -> dict:
+_COLD_START_COLUMNS = (
+    "U0",
+    "U1",
+    "U2",
+    "U3",
+    "V_BA",
+    "V_FM_eval",
+    "V_WQ_eval",
+    "V_NF_eval",
+    "BA_minus_WQ",
+    "BA_minus_FM",
+    "FM_minus_WQ",
+    "BA_minus_NF",
+    "U0_minus_BA",
+    "U0_minus_WQ",
+    "pct_uncertainty_recovered",
+    "active_learning_share",
+)
+
+
+def _solve_phase_case(job: tuple[RegimeCase, JointSolverSpec]) -> dict:
     """Solve one regime case (top-level function for ProcessPoolExecutor)."""
-    (
-        case,
-        weight_points,
-        belief_points,
-        quadrature_points,
-        known_belief_points,
-        known_quadrature_points,
-        belief_geometry,
-        qmax,
-    ) = args
-    spec = JointSolverSpec(
-        thetas=case.thetas,
-        kappas=case.kappas,
-        horizon=case.horizon,
-        qmax=qmax,
-        weight_points=weight_points,
-        belief_points=belief_points,
-        quadrature_points=quadrature_points,
-        known_belief_points=known_belief_points,
-        known_quadrature_points=known_quadrature_points,
-        belief_geometry=belief_geometry,
-        regime_mode=case.regime_mode,
-    )
+    case, spec = job
     res = solve_bayes_adaptive(spec, retain_q=False, eval_policies=True, turnpike_compress=True)
     cold = res.cold_start_summary()
     return {
@@ -483,24 +479,9 @@ def _solve_phase_case(
         "kappa_0": case.kappas[0],
         "kappa_1": case.kappas[1],
         "horizon": case.horizon,
-        "grid": f"{weight_points}x{belief_points}x{belief_points}",
-        "gh_nodes": quadrature_points,
-        "U0": cold["U0"],
-        "U1": cold["U1"],
-        "U2": cold["U2"],
-        "U3": cold["U3"],
-        "V_BA": cold["V_BA"],
-        "V_FM_eval": cold["V_FM_eval"],
-        "V_WQ_eval": cold["V_WQ_eval"],
-        "V_NF_eval": cold["V_NF_eval"],
-        "BA_minus_WQ": cold["BA_minus_WQ"],
-        "BA_minus_FM": cold["BA_minus_FM"],
-        "FM_minus_WQ": cold["FM_minus_WQ"],
-        "BA_minus_NF": cold["BA_minus_NF"],
-        "U0_minus_BA": cold["U0_minus_BA"],
-        "U0_minus_WQ": cold["U0_minus_WQ"],
-        "pct_uncertainty_recovered": cold["pct_uncertainty_recovered"],
-        "active_learning_share": cold["active_learning_share"],
+        "grid": f"{spec.weight_points}x{spec.belief_points}x{spec.belief_points}",
+        "gh_nodes": spec.quadrature_points,
+        **{column: cold[column] for column in _COLD_START_COLUMNS},
         "turnpike_bayes": res.metadata["turnpike_horizons"]["bayes"],
         "turnpike_no_feedback": res.metadata["turnpike_horizons"]["no_feedback"],
         "policy_bytes_int8_bayes": res.metadata["policy_bytes_int8"]["bayes"],
@@ -518,8 +499,6 @@ def run_phase_boundary(
     quadrature_points: int = 19,
     known_belief_points: int = 161,
     known_quadrature_points: int = 61,
-    belief_geometry: str = "endpoint_sine",
-    qmax: int = 2,
     smoke: bool = False,
     workers: int = 1,
 ) -> list[dict]:
@@ -528,13 +507,19 @@ def run_phase_boundary(
     jobs = [
         (
             case,
-            weight_points,
-            belief_points,
-            quadrature_points,
-            known_belief_points,
-            known_quadrature_points,
-            belief_geometry,
-            qmax,
+            JointSolverSpec(
+                thetas=case.thetas,
+                kappas=case.kappas,
+                horizon=case.horizon,
+                qmax=2,
+                weight_points=weight_points,
+                belief_points=belief_points,
+                quadrature_points=quadrature_points,
+                known_belief_points=known_belief_points,
+                known_quadrature_points=known_quadrature_points,
+                belief_geometry="endpoint_sine",
+                regime_mode=case.regime_mode,
+            ),
         )
         for case in selected
     ]
@@ -626,9 +611,6 @@ def reconcile_baseline(
 
 def write_phase_boundary_csv(rows: list[dict], path: Path) -> None:
     """Write phase-boundary rows as a clean compact CSV."""
-    if not rows:
-        raise ValueError("rows must be nonempty")
-    path.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = list(rows[0].keys())
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)

@@ -24,7 +24,6 @@ from .solver import (
     observation_log_likelihood_general,
     solve_bayes_adaptive,
     solve_known_model,
-    update_joint,
 )
 
 __all__ = [
@@ -44,5 +43,4 @@ __all__ = [
     "observation_log_likelihood_general",
     "solve_bayes_adaptive",
     "solve_known_model",
-    "update_joint",
 ]
