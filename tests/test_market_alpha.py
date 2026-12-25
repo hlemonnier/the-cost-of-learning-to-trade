@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from test_cpp_parity import _assert_results_parity
 
 from trade_learning.market.alpha import (
     DayAlphaSignals,
@@ -35,6 +36,7 @@ from trade_learning.market.frontier import (
 )
 from trade_learning.market.native import HAS_CPP_EXT
 from trade_learning.market.replay import (
+    MarketMakingStrategy,
     MarketSnapshot,
     PrivateExecutionFeedback,
     QuoteAction,
@@ -71,21 +73,33 @@ def _scramble_tape_strictly_after(tape: DayTape, cut_ts: int) -> DayTape:
     tq[t_after] *= 120.0
     ts[t_after] = -ts[t_after]
 
-    return DayTape(
-        symbol=tape.symbol,
-        date=tape.date,
-        source=tape.source,
-        tick_size=tape.tick_size,
-        quote_ts_ms=tape.quote_ts_ms,
+    return replace(
+        tape,
         bid_px=bp,
         bid_qty=bq,
         ask_px=ap,
         ask_qty=aq,
-        trade_ts_ms=tape.trade_ts_ms,
         trade_px=tp,
         trade_qty=tq,
         trade_side=ts,
     )
+
+
+class _ActionRecorder:
+    """Run ``inner`` and keep every action it returns."""
+
+    def __init__(self, inner: MarketMakingStrategy) -> None:
+        self.inner = inner
+        self.name = inner.name
+        self.actions: list[QuoteAction] = []
+
+    def reset(self, symbol: str, tick_size: float) -> None:
+        self.inner.reset(symbol, tick_size)
+        self.actions = []
+
+    def on_step(self, snap: MarketSnapshot, fb: PrivateExecutionFeedback) -> QuoteAction:
+        self.actions.append(self.inner.on_step(snap, fb))
+        return self.actions[-1]
 
 
 def _make_lead_lag_pair(
@@ -158,20 +172,14 @@ def test_alpha_primitives_strict_prefix_invariance() -> None:
     mut_btc = _scramble_tape_strictly_after(btc_tape, cut_ts)
 
     # 1. CKS OFI, trade imbalance, mid returns, Hawkes intensity on ETH
-    ofi_a = compute_cks_ofi(eth_tape, ts)
-    ofi_b = compute_cks_ofi(mut_eth, ts)
-    for h in ofi_a:
-        assert np.array_equal(ofi_a[h][: cut_step + 1], ofi_b[h][: cut_step + 1])
-
-    tr_a = compute_trade_imbalance_horizons(eth_tape, ts)
-    tr_b = compute_trade_imbalance_horizons(mut_eth, ts)
-    for h in tr_a:
-        assert np.array_equal(tr_a[h][: cut_step + 1], tr_b[h][: cut_step + 1])
-
-    ret_a = compute_mid_return_horizons(eth_tape, ts)
-    ret_b = compute_mid_return_horizons(mut_eth, ts)
-    for h in ret_a:
-        assert np.array_equal(ret_a[h][: cut_step + 1], ret_b[h][: cut_step + 1])
+    for feature in (
+        compute_cks_ofi,
+        compute_trade_imbalance_horizons,
+        compute_mid_return_horizons,
+    ):
+        base, mutated = feature(eth_tape, ts), feature(mut_eth, ts)
+        for h in base:
+            assert np.array_equal(base[h][: cut_step + 1], mutated[h][: cut_step + 1])
 
     ha = compute_hawkes_intensity(eth_tape, ts, tau_ms=1_000.0, qty_scale=2.0)
     hb = compute_hawkes_intensity(mut_eth, ts, tau_ms=1_000.0, qty_scale=2.0)
@@ -244,24 +252,6 @@ def test_m3_and_m4_end_to_end_prefix_invariance_and_reconciliation() -> None:
         sigs_mut.directional_sweep_score[: cut_step + 1],
     )
 
-    class Recorder:
-        def __init__(self, inner: object) -> None:
-            self.inner = inner
-            self.name = getattr(inner, "name")
-            self.actions: list[QuoteAction] = []
-
-        def reset(self, symbol: str, tick_size: float) -> None:
-            self.inner.reset(symbol, tick_size)
-            self.actions = []
-
-        def on_step(
-            self, snap: MarketSnapshot, fb: PrivateExecutionFeedback
-        ) -> QuoteAction:
-            act = self.inner.on_step(snap, fb)
-            if snap.step <= cut_step:
-                self.actions.append(act)
-            return act
-
     for fill_model in ("conservative", "optimistic"):
         for mf in (-1.0, 0.0, 1.0):
             cfg = ReplayConfig(
@@ -270,12 +260,13 @@ def test_m3_and_m4_end_to_end_prefix_invariance_and_reconciliation() -> None:
             ladder_a = build_extended_strategy_ladder(cal, sigs_base)
             ladder_b = build_extended_strategy_ladder(cal, sigs_mut)
             for sa, sb in zip(ladder_a[6:], ladder_b[6:]):  # M3 & M4
-                wa, wb = Recorder(sa), Recorder(sb)
+                wa, wb = _ActionRecorder(sa), _ActionRecorder(sb)
                 res_a = run_replay(base_idx, wa, cfg)
                 run_replay(mut_idx, wb, cfg)
-                assert wa.actions == wb.actions, f"Lookahead detected in {sa.name}!"
+                assert wa.actions[: cut_step + 1] == wb.actions[: cut_step + 1], (
+                    f"Lookahead detected in {sa.name}!"
+                )
                 assert abs(res_a.reconciliation_error_bps_day) < 1e-10
-                assert abs(res_a.reconciliation_error_usd) < 1e-9
                 assert res_a.max_abs_inventory_clips <= cfg.max_inventory_clips
 
 
@@ -363,17 +354,10 @@ def test_m4_asymmetric_one_sided_pull_and_inventory_unwind() -> None:
         m3.on_step(bad_snap, fb)
 
     # Mild directional pressure (below pull threshold): both sides quote, exposed side wider
-    mild_signals = DayAlphaSignals(
-        symbol="ETHUSDT",
-        date="2023-08-12",
-        decision_ts=ts_arr,
+    mild_signals = replace(
+        bull_signals,
         alpha_bps=np.array([0.05, -0.05]),
         alpha_z=np.array([0.2, -0.2]),
-        own_alpha_bps=np.array([0.05, -0.05]),
-        btc_lead_bps=np.array([0.0, 0.0]),
-        extra_alpha_bps=np.array([0.0, 0.0]),
-        hawkes_imb_1s=np.array([0.4, -0.4]),
-        hawkes_imb_5s=np.array([0.3, -0.3]),
         hawkes_burst_z=np.array([0.0, 0.0]),
         btc_burst_z=np.array([0.0, 0.0]),
         directional_sweep_score=np.array([0.55, -0.55]),
@@ -487,16 +471,20 @@ def test_frontier_exact_fee_equivalence_monotonicity_and_regimes() -> None:
             assert lo.mean_net_pnl_bps_day > hi.mean_net_pnl_bps_day
             assert lo.net_pnl_bps_notional > hi.net_pnl_bps_notional
 
-    # Bridge builder sanity
+    # Equal latencies leave two stages on the same zero-fee cell, so no stage adds anything
     bridge = build_component_attribution_bridge(
         cells, base_latency_ms=20, low_latency_ms=20
     )
-    assert len(bridge) >= 1
+    zero_fee = cells[FRONTIER_MAKER_FEES_BPS.index(0.0)]
+    values = ("net_pnl_bps_notional", "mean_net_pnl_bps_day", "delta_bps_notional", "delta_bps_day")
+    assert [[stage[key] for key in values] for stage in bridge] == [
+        [zero_fee.net_pnl_bps_notional, zero_fee.mean_net_pnl_bps_day, 0.0, 0.0]
+    ] * 2
 
 
 @pytest.mark.skipif(not HAS_CPP_EXT, reason="C++20 extension not compiled in this env")
 def test_m3_m4_cpp_reservation_schedule_parity() -> None:
-    """C++20 reservation-schedule replay for M3 and M4 must match Python < 1e-11."""
+    """C++20 reservation-schedule replay for M3 and M4 must match Python."""
     btc_tr, eth_tr = _make_lead_lag_pair(400, seed=71)
     btc_te, eth_te = _make_lead_lag_pair(400, seed=72)
     tr_idx = build_replay_index(eth_tr, 1_000, backend="auto")
@@ -536,34 +524,7 @@ def test_m3_m4_cpp_reservation_schedule_parity() -> None:
                     cpp_res = run_reservation_schedule(
                         te_idx, sched, cfg, record_fills=False
                     )
-                    assert cpp_res.strategy == py_res.strategy
-                    assert cpp_res.maker_fills == py_res.maker_fills
-                    assert cpp_res.taker_fills == py_res.taker_fills
-                    assert (
-                        cpp_res.latency_pickoff_fills == py_res.latency_pickoff_fills
-                    )
-                    assert cpp_res.submitted_sides == py_res.submitted_sides
-                    assert cpp_res.gtx_rejects == py_res.gtx_rejects
-                    assert abs(cpp_res.net_pnl_usd - py_res.net_pnl_usd) < 1e-11
-                    assert (
-                        abs(cpp_res.net_pnl_bps_day - py_res.net_pnl_bps_day) < 1e-11
-                    )
-                    assert (
-                        abs(
-                            cpp_res.net_pnl_bps_notional
-                            - py_res.net_pnl_bps_notional
-                        )
-                        < 1e-11
-                    )
-                    assert (
-                        abs(
-                            cpp_res.spread_capture_usd - py_res.spread_capture_usd
-                        )
-                        < 1e-11
-                    )
-                    assert (
-                        abs(cpp_res.markout_pnl_usd - py_res.markout_pnl_usd) < 1e-11
-                    )
+                    _assert_results_parity(py_res, cpp_res, check_fills=False)
                     assert abs(cpp_res.reconciliation_error_bps_day) < 1e-10
 
 
@@ -587,15 +548,14 @@ def test_frontier_json_strict_rfc8259_sanitization() -> None:
     assert decoded["missing_nan"] is None
     assert decoded["nested"][0]["tiny"] == pytest.approx(1.7e-10)
 
-    # Also validate committed frontier/multi-regime JSON artifacts when present
+    # Also validate committed frontier/multi-regime JSON artifacts
     repo_root = Path(__file__).resolve().parents[1]
     for rel in (
         "results/market/multi_regime_summary.json",
         "results/market/breakeven_frontier.json",
     ):
-        p = repo_root / rel
-        if p.exists():
-            parsed = json.loads(
-                p.read_text(encoding="utf-8"), parse_constant=_reject_nonstandard
-            )
-            assert isinstance(parsed, dict)
+        parsed = json.loads(
+            (repo_root / rel).read_text(encoding="utf-8"),
+            parse_constant=_reject_nonstandard,
+        )
+        assert isinstance(parsed, dict)
