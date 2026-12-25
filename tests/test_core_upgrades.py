@@ -38,26 +38,18 @@ from trade_learning.policies import (
     AdaptiveGridPolicy,
     BeliefUCBPolicy,
     GridPolicy,
-    OneStepVOIPolicy,
     PeriodicProbePolicy,
     TableBank,
     interpolate_scores,
 )
 from trade_learning.protocol import default_configuration, resolve_protocol
 from trade_learning.statistics import (
-    bootstrap_clustered_ci,
     bootstrap_stratified_ci,
     clustered_estimate,
     paired_bootstrap_ci,
     rao_blackwell_paired_estimate,
 )
 from trade_learning.theory import (
-    ACTIONS as THEORY_ACTIONS,
-    CP as THEORY_CP,
-    CT as THEORY_CT,
-    DEPTH as THEORY_DEPTH,
-    H as THEORY_H,
-    SIGMA as THEORY_SIGMA,
     action_table,
     channel_capacity,
     conditional_log_likelihood,
@@ -200,10 +192,7 @@ class TestStatisticsUpgrades(unittest.TestCase):
                     "difference": float(rng.normal(0.5, 0.2)),
                 })
         df = pd.DataFrame(rows)
-        cb = bootstrap_clustered_ci(df, "difference", n_resamples=300, seed=11)
         sb = bootstrap_stratified_ci(df, "difference", protocol=proto, n_resamples=300, seed=11)
-        self.assertLessEqual(cb["low"], cb["mean"])
-        self.assertLessEqual(cb["mean"], cb["high"])
         self.assertLessEqual(sb["low"], sb["mean"])
         self.assertLessEqual(sb["mean"], sb["high"])
 
@@ -228,14 +217,6 @@ class TestStatisticsUpgrades(unittest.TestCase):
 
 
 class TestTheoryLowerBound(unittest.TestCase):
-    def test_deduplicated_constants_match_model(self):
-        self.assertIs(THEORY_ACTIONS, model.ACTIONS)
-        self.assertEqual(THEORY_CP, model.CP)
-        self.assertEqual(THEORY_CT, model.CT)
-        self.assertEqual(THEORY_DEPTH, model.DEPTH)
-        self.assertEqual(THEORY_H, model.H)
-        self.assertEqual(THEORY_SIGMA, model.SIGMA)
-
     def test_switching_regret_bound_validity_and_monotonicity(self):
         self.assertEqual(channel_capacity(0.35, 0), 0.0)
         self.assertGreater(channel_capacity(0.65, 4), channel_capacity(0.35, 4))
@@ -378,7 +359,7 @@ class TestRegimeModeAndExplorationBaselines(unittest.TestCase):
             for pol in (
                 PeriodicProbePolicy(fit, 200, bank, probe_gap=10),
                 BeliefUCBPolicy(fit, 200, bank, ucb_coef=0.5),
-                OneStepVOIPolicy(fit, 200, bank),
+                GridPolicy("voi1", fit, 200, bank),
                 GridPolicy("active", fit, 200, bank),
             ):
                 m = _rollout(tapes, 4, pol)

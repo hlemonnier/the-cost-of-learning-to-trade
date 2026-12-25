@@ -28,7 +28,6 @@ CANDIDATE_THETA = np.repeat(np.array([.15, .35, .65]), 3)
 CANDIDATE_KAPPA = np.tile(np.array([.002, .02, .10]), 3)
 POLICIES = ('abstain', 'taker', 'independent', 'myopic', 'noinfo',
             'active', 'full_information')
-EXPLORATION_BASELINES = ('periodic_probe', 'belief_ucb', 'voi1')
 
 
 def array_hash(array):
@@ -41,7 +40,6 @@ class Table:
     beliefs: np.ndarray
     metadata: dict
     horizon: int | None = None
-    turnpike_horizon: int | None = None
     turnpike_gain: float = 0.0
 
 
@@ -93,7 +91,6 @@ class TableBank:
             solution.beliefs,
             metadata,
             horizon=solution.horizon,
-            turnpike_horizon=solution.turnpike_horizon,
             turnpike_gain=solution.turnpike_gain,
         )
         self.tables[key] = result
@@ -258,13 +255,6 @@ class BeliefUCBPolicy(GridPolicy):
         return np.clip(self.beliefs - self.ucb_coef * std, 0.0, 1.0)
 
 
-class OneStepVOIPolicy(GridPolicy):
-    """Intermediate baseline: exact 1-step active VOI backup over noinfo continuation."""
-
-    def __init__(self, fit, episodes, bank, *, regime_mode=None):
-        super().__init__('voi1', fit, episodes, bank, regime_mode=regime_mode)
-
-
 def _action_phi_sums():
     """Precompute sum_s I_s * phi(Phi^{-1}(p(x, s, depth))) for x in (-1,0,1), action 0..10."""
     table = np.zeros((3, 11), dtype=float)
@@ -345,13 +335,6 @@ class AdaptiveGridPolicy(GridPolicy):
         self._slope_num = np.zeros(episodes, dtype=float)
         self._slope_den = np.zeros(episodes, dtype=float)
         self.gamma_hat = np.zeros(episodes, dtype=float)
-
-    def predict_rho_at(self, signal):
-        """Signal-conditioned predicted adverse-selection correlation."""
-        base = self.predict_rho()
-        if not self.adapt_signal_slope:
-            return base
-        return np.clip(base * (1.0 + self.gamma_hat * np.asarray(signal, dtype=float)), -0.999999, 0.999999)
 
     def choose(self, observation):
         if not 0 <= observation.t < observation.horizon:

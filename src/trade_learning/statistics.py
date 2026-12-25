@@ -224,39 +224,6 @@ def paired_bootstrap_ci(differences, alpha=.05, *, n_resamples=2000, seed=0):
     ))
 
 
-def bootstrap_clustered_ci(
-    frame,
-    value,
-    alpha=.05,
-    *,
-    n_resamples=2000,
-    seed=0,
-    expected_pilots=None,
-    expected_episodes=None,
-):
-    """Cluster-level percentile bootstrap CI over independent pilot means."""
-    _alpha(alpha)
-    _validate_cluster(frame, value, expected_pilots, expected_episodes)
-    if isinstance(n_resamples, (bool, np.bool_)) or int(n_resamples) < 100:
-        raise ValueError("n_resamples must be an integer >= 100")
-    means = frame.groupby('pilot')[value].mean().to_numpy(dtype=float)
-    rng = np.random.default_rng(seed)
-    n = len(means)
-    idx = rng.integers(0, n, size=(int(n_resamples), n))
-    boot_means = means[idx].mean(axis=1)
-    low, high = np.quantile(boot_means, [alpha / 2, 1 - alpha / 2])
-    return _finite_result(dict(
-        mean=float(means.mean()),
-        se=float(np.std(boot_means, ddof=1)),
-        low=float(low),
-        high=float(high),
-        one_sided_lower=float(np.quantile(boot_means, alpha)),
-        pilots=n,
-        episodes=len(frame),
-        n_resamples=int(n_resamples),
-    ))
-
-
 def bootstrap_stratified_ci(frame, value, alpha=.05, *, protocol, n_resamples=2000, seed=0):
     """Stratified cluster bootstrap across the declared fixed environment mixture."""
     protocol = validate_protocol(protocol)
