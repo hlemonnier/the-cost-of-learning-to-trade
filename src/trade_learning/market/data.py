@@ -24,7 +24,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 import numpy as np
@@ -50,8 +50,6 @@ class AssetSpec:
 
     symbol: str
     tick_size: float
-    default_order_notional_usd: float = 10_000.0
-    default_max_notional_usd: float = 100_000.0
 
 
 ASSET_SPECS: dict[str, AssetSpec] = {
@@ -153,15 +151,6 @@ class DayTape:
     @property
     def mid_px(self) -> np.ndarray:
         return 0.5 * (self.bid_px + self.ask_px)
-
-    @property
-    def spread_px(self) -> np.ndarray:
-        return self.ask_px - self.bid_px
-
-    @property
-    def spread_bps(self) -> np.ndarray:
-        mid = self.mid_px
-        return 1e4 * (self.ask_px - self.bid_px) / mid
 
     @property
     def has_l2(self) -> bool:
@@ -498,28 +487,8 @@ def _parse_binance_agg_trades_zip(
 
 def _save_tape_npz(tape: DayTape, npz_path: Path, meta_path: Path) -> None:
     npz_path.parent.mkdir(parents=True, exist_ok=True)
-    arrays: dict[str, np.ndarray] = {
-        "quote_ts_ms": tape.quote_ts_ms,
-        "bid_px": tape.bid_px,
-        "bid_qty": tape.bid_qty,
-        "ask_px": tape.ask_px,
-        "ask_qty": tape.ask_qty,
-        "trade_ts_ms": tape.trade_ts_ms,
-        "trade_px": tape.trade_px,
-        "trade_qty": tape.trade_qty,
-        "trade_side": tape.trade_side,
-    }
-    if tape.has_l2:
-        assert tape.l2_bid_px is not None
-        assert tape.l2_bid_qty is not None
-        assert tape.l2_ask_px is not None
-        assert tape.l2_ask_qty is not None
-        arrays["l2_bid_px"] = tape.l2_bid_px
-        arrays["l2_bid_qty"] = tape.l2_bid_qty
-        arrays["l2_ask_px"] = tape.l2_ask_px
-        arrays["l2_ask_qty"] = tape.l2_ask_qty
-    if tape.feed_latency_ms is not None:
-        arrays["feed_latency_ms"] = tape.feed_latency_ms
+    values = {f.name: getattr(tape, f.name) for f in fields(tape)}
+    arrays = {name: v for name, v in values.items() if isinstance(v, np.ndarray)}
 
     tmp_npz = npz_path.with_name(f"{npz_path.stem}.{os.getpid()}.tmp.npz")
     np.savez_compressed(tmp_npz, **arrays)
@@ -550,23 +519,8 @@ def _load_tape_npz(npz_path: Path, meta_path: Path) -> DayTape:
             date=str(meta["date"]),
             source=str(meta["source"]),
             tick_size=float(meta["tick_size"]),
-            quote_ts_ms=data["quote_ts_ms"],
-            bid_px=data["bid_px"],
-            bid_qty=data["bid_qty"],
-            ask_px=data["ask_px"],
-            ask_qty=data["ask_qty"],
-            trade_ts_ms=data["trade_ts_ms"],
-            trade_px=data["trade_px"],
-            trade_qty=data["trade_qty"],
-            trade_side=data["trade_side"],
             provenance=dict(meta["provenance"]),
-            l2_bid_px=data["l2_bid_px"] if "l2_bid_px" in data else None,
-            l2_bid_qty=data["l2_bid_qty"] if "l2_bid_qty" in data else None,
-            l2_ask_px=data["l2_ask_px"] if "l2_ask_px" in data else None,
-            l2_ask_qty=data["l2_ask_qty"] if "l2_ask_qty" in data else None,
-            feed_latency_ms=data["feed_latency_ms"]
-            if "feed_latency_ms" in data
-            else None,
+            **data,
         )
 
 
@@ -958,7 +912,6 @@ def make_synthetic_tape(
     symbol: str = "BTCUSDT",
     date: str = "2024-01-01",
     seed: int = 42,
-    start_price: float = 40_000.0,
     toxic_regime_prob: float = 0.25,
 ) -> DayTape:
     """Deterministic sub-second synthetic L1 + signed-trade tape for offline tests.
@@ -992,13 +945,12 @@ def make_synthetic_tape(
         sweep_dir[i] = cur_dir
 
     tick = spec.tick_size
-    mid = np.empty(n_quotes, dtype=np.float64)
     bid_px = np.empty(n_quotes, dtype=np.float64)
     ask_px = np.empty(n_quotes, dtype=np.float64)
     bid_qty = np.empty(n_quotes, dtype=np.float64)
     ask_qty = np.empty(n_quotes, dtype=np.float64)
 
-    p = float(start_price)
+    p = 40_000.0
     t_ts_list: list[int] = []
     t_px_list: list[float] = []
     t_qty_list: list[float] = []
@@ -1013,11 +965,8 @@ def make_synthetic_tape(
         half_ticks = 2 if toxic else 1
         b = np.floor((p - half_ticks * tick) / tick) * tick
         a = np.ceil((p + half_ticks * tick) / tick) * tick
-        if a <= b:
-            a = b + tick
         bid_px[i] = round(b, 6)
         ask_px[i] = round(a, 6)
-        mid[i] = 0.5 * (bid_px[i] + ask_px[i])
         # Book imbalance skews in sweep direction during toxic regimes
         imbal = 0.45 * d if toxic else rng.normal(0.0, 0.15)
         imbal = float(np.clip(imbal, -0.8, 0.8))
@@ -1048,12 +997,12 @@ def make_synthetic_tape(
         ret = (drift_bps + rng.normal(0.0, sigma_bps)) * 1e-4
         p = max(10.0 * tick, p * (1.0 + ret))
 
-    order = np.argsort(np.asarray(t_ts_list, dtype=np.int64), kind="mergesort")
-    t_ts = np.asarray(t_ts_list, dtype=np.int64)[order]
-    t_px = np.asarray(t_px_list, dtype=np.float64)[order]
-    t_qty = np.asarray(t_qty_list, dtype=np.float64)[order]
-    t_side = np.asarray(t_side_list, dtype=np.int8)[order]
-    t_ts, t_px, t_qty, t_side = _coalesce_trades(t_ts, t_px, t_qty, t_side)
+    t_ts, t_px, t_qty, t_side = _coalesce_trades(
+        np.asarray(t_ts_list, dtype=np.int64),
+        np.asarray(t_px_list, dtype=np.float64),
+        np.asarray(t_qty_list, dtype=np.float64),
+        np.asarray(t_side_list, dtype=np.int8),
+    )
 
     return DayTape(
         symbol=spec.symbol,

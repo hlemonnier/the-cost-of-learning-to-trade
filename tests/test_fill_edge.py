@@ -196,10 +196,11 @@ def test_turnover_and_edge_effects_add_up_to_the_daily_gap() -> None:
     a, b = [], []
     for seed in (32, 33):
         for sym in ("ETHUSDT", "SOLUSDT"):
-            tape = replace(
-                make_synthetic_tape(600, seed=seed + len(sym) * (sym == "SOLUSDT")),
+            tape = make_synthetic_tape(
+                600,
                 symbol=sym,
-                date=f"2024-01-{seed:02d}"[:10] if seed < 32 else f"2024-02-{seed - 31:02d}",
+                date=f"2024-02-{seed - 31:02d}",
+                seed=seed + 7 * (sym == "SOLUSDT"),
             )
             index = build_replay_index(tape, 1_000)
             a.append(run_replay(index, AdaptiveEWMACarteaJaimungalStrategy(cal)))
