@@ -1,0 +1,45 @@
+diff --git a/src/trade_learning/market/_fast_replay.cpp b/src/trade_learning/market/_fast_replay.cpp
+index 4e347b0..f06f9f9 100644
+--- a/src/trade_learning/market/_fast_replay.cpp
++++ b/src/trade_learning/market/_fast_replay.cpp
+@@ -12,6 +12,7 @@
+ #include <cmath>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ #include <deque>
+ #include <exception>
+@@ -29,6 +30,12 @@ constexpr double kLn2 = 0.693147180559945309417232121458176568;
+ constexpr double kPriceEps = 1e-12;
+ constexpr double kClipEps = 1e-9;
+ 
++// Ablation switches of the queue_fill case. Unset or "1" keeps the corrected rule.
++[[nodiscard]] inline bool rule_on(const char* name) {
++  const char* value = std::getenv(name);
++  return value == nullptr || value[0] != '0';
++}
++
+ // ---------------------------------------------------------------------------
+ // RAII CPython buffer view (zero-copy direct access to contiguous NumPy arrays)
+ // ---------------------------------------------------------------------------
+@@ -589,6 +596,10 @@ inline void scan_resting_order(
+   const double side = static_cast<double>(order.side);
+   const int8_t opp_side = static_cast<int8_t>(-order.side);
+   const double px = order.price;
++  const bool volume_cap = rule_on("QF_VOLUME_CAP");
++  if (!rule_on("QF_QUOTE_CROSS")) {
++    q_hi = q_lo;  // only prints can fill
++  }
+   int64_t i = t_lo;
+   int64_t j = q_lo;
+   while (order.remaining > 0.0 && (i < t_hi || j < q_hi)) {
+@@ -609,7 +620,7 @@ inline void scan_resting_order(
+         }
+       }
+       if (avail > 0.0) {
+-        double clips = avail / clip_qty;
++        double clips = volume_cap ? avail / clip_qty : order.remaining;
+         if (order.remaining - clips <= kClipEps) {
+           clips = order.remaining;
+         }

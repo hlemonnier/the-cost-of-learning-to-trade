@@ -8,7 +8,7 @@ Read [the model specification](docs/model_spec.md) and [the mathematical appendi
 - From the root with Python 3.12+ and the C++20 extension installed, run the offline checks before a pull request.
 
 ```sh
-ruff check src tests verification report setup.py
+ruff check src tests verification report post_mortem setup.py
 python -m pytest -q -W error tests/
 python verification/verify_pipeline.py --out outputs/reproduction/pipeline
 ```

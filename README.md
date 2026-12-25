@@ -58,7 +58,7 @@ Train `Aug 8–13` $\to$ validation `Aug 14–15` $\to$ 32 chronological OOS day
 - **Causal alpha (`multi_regime_alpha_ic.csv`):** the 5s forward-return IC is `+0.2009` on `BTCUSDT`, `+0.1939` on `ETHUSDT` and `+0.1541` on `SOLUSDT`, with `btc_ts <= target_ts` enforced.
 - **Frontier (`breakeven_frontier.json`):** `88/240` cells are positive. Without a rebate, only `M5` from the front of the queue is.
 
-These numbers replace earlier ones that were wrong. The previous engine let a tiny trade fill a whole order, which had put `M4` at `+314.61 bps/day` from the front of the queue. See the [revision note](report/RESEARCH_REPORT.md#revision-note-24-december-2026).
+These numbers replace earlier ones that were wrong. The previous engine let a tiny trade fill a whole order, which had put `M4` at `+314.61 bps/day` from the front of the queue. See the [revision note](report/RESEARCH_REPORT.md#revision-note-24-december-2026). The 32 holdout days confirm the wrong figure when the old engine replays them. [Unused data do not test the simulator](post_mortem/paper.md) explains why, with three other backtests that did not last.
 
 <p align="center">
   <img src="results/market/figures/fig5_multi_regime_alpha.png" alt="32-day multi-regime OOS cumulative PnL, regime breakdown, and causal 5s IC" width="92%">
@@ -104,7 +104,7 @@ source .venv/bin/activate
 python -m pip install -e ".[dev]"
 
 # 1. Strict static analysis (0 per-file ignores) and full offline test suite (incl. C++20 parity & alpha causality)
-ruff check src tests verification report setup.py
+ruff check src tests verification report post_mortem setup.py
 python -m pytest -v -W error tests/
 
 # 2. Cold-cache end-to-end synthetic pipeline check (<5s)
@@ -135,6 +135,7 @@ See [REPRODUCING.md](REPRODUCING.md) for C++20 extension build flags (`TCLT_REQU
 | [tests/](tests/) | Automated invariants, core upgrades, Bayes-adaptive math, zero-leakage market replay, C++20 bit-exact parity (`test_cpp_parity.py`), hand-computed fills (`test_execution_model.py`), fill-edge model (`test_fill_edge.py`), causal alpha/frontier (`test_market_alpha.py`), and strict repo hygiene tests |
 | [results/](results/) | Verified benchmark JSON/CSV summaries (including `cpp_benchmark.json`, `multi_regime_summary.json`, `breakeven_frontier.json`) and publication figures `fig1..fig6` |
 | [report/](report/) | [Research Paper PDF](report/Cost_of_Learning_to_Trade.pdf), [Unified Quant Research Report](report/RESEARCH_REPORT.md), and deterministic Typst PDF builder ([build_pdf.py](report/build_pdf.py)) |
+| [post_mortem/](post_mortem/) | Paper on four published gains that did not last, this repository's `M4` among them: [text](post_mortem/paper.md), [PDF](post_mortem/paper.pdf), eight frozen checks and the scripts behind every result |
 | [docs/](docs/) | [Model specification](docs/model_spec.md) and [mathematical proofs appendix](docs/mathematical_appendix.md) |
 | [verification/](verification/) | Standalone cold-cache pipeline, environment, theory, control, and mechanism verifiers |
 

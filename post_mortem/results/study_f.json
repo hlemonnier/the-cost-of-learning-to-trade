@@ -1,0 +1,367 @@
+{
+ "claim": {
+  "commit": "251bf58",
+  "net_bps": 125.05439461211361,
+  "hac_t": 2.752053315079951,
+  "cells_passed": 12,
+  "deflated_sharpe_printed": 0.5818506610619512,
+  "n_trials": 60
+ },
+ "published_now": {
+  "commit": "38d4672",
+  "net_bps": 125.85748132126416,
+  "hac_t": 2.8845295861133,
+  "hac_p": 0.002261291253468296,
+  "cells_passed": 13,
+  "deflated_sharpe_printed": 0.6460532514515324,
+  "from_window_files": {
+   "net_bps": 125.85748132126416,
+   "hac_t": 2.8845295861133,
+   "cells_passed": 13
+  },
+  "from_raw_archives": {
+   "net_bps": 125.85748132126415
+  },
+  "daily": {
+   "2023-08-10": 24.519977971376544,
+   "2023-08-11": 11.323423243861042,
+   "2023-08-12": 9.549093694437262,
+   "2024-03-28": 51.82236716222948,
+   "2024-03-29": 22.198337667891654,
+   "2024-03-30": 6.444281581468168
+  }
+ },
+ "replication": {
+  "days": 292,
+  "net_bps": -2773.7420821620067,
+  "daily_mean": -9.4991167197329,
+  "daily_sd": 161.92004447702342,
+  "daily_t": -0.8868745195918841,
+  "hourly_t": -1.1624008516042625,
+  "daily_skew": -8.451746486701264,
+  "daily_excess_kurtosis": 108.39800391438031,
+  "worst_day": "2023-06-10",
+  "worst_day_net": -2173.6890428629713,
+  "net_without_worst_day": -600.0530392990354,
+  "worst_5_days_net": -3946.416752742587,
+  "best_5_days_net": 1428.9559900195698,
+  "share_of_positive_days": 0.547945205479452,
+  "chance_that_6_days_miss_the_worst_5": 0.90074240357161
+ },
+ "windows": {
+  "total": 104,
+  "unused": 96,
+  "partly_used_and_left_out": [
+   "2023-07-25",
+   "2023-07-28",
+   "2023-07-31",
+   "2024-03-12",
+   "2024-03-15",
+   "2024-03-18"
+  ]
+ },
+ "pairs": {
+  "groups": 4560,
+  "primary_passes": 0.13662280701754387,
+  "at_least_one_cell_passes": 0.06557017543859649,
+  "at_least_13_cells_pass": 0.03442982456140351,
+  "net_at_least_published": 0.2949561403508772,
+  "t_at_least_published": 0.003947368421052632,
+  "net_positive": 0.5453947368421053,
+  "mean_net": -42.03002579772412,
+  "mean_net_when_passed": 254.04841830249427,
+  "worst_net": -2779.259205244706,
+  "cpu_seconds": 0.7838641179999999
+ },
+ "pairs_one_per_year": {
+  "groups": 1679,
+  "primary_passes": 0.15783204288266825,
+  "at_least_one_cell_passes": 0.07861822513400833,
+  "at_least_13_cells_pass": 0.048243001786777845,
+  "net_at_least_published": 0.35080405002977966,
+  "t_at_least_published": 0.006551518761167362,
+  "net_positive": 0.6325193567599762,
+  "mean_net": 23.913595930008995,
+  "mean_net_when_passed": 252.6464588642571,
+  "worst_net": -2272.1015556698167
+ },
+ "pass_rate_ci95": [
+  0.06903268399096789,
+  0.21880583036878057
+ ],
+ "pairs_with_zero_true_mean": {
+  "primary_passes": 0.22653508771929826,
+  "ci95": [
+   0.13804912654528878,
+   0.3303105343131438
+  ],
+  "at_least_one_cell_passes": 0.35592105263157897,
+  "at_least_12_cells_pass": 0.16381578947368422,
+  "by_days_windows_drawn_with_replacement": {
+   "3": 0.2905,
+   "6": 0.224,
+   "12": 0.1935,
+   "24": 0.1635,
+   "48": 0.15325,
+   "96": 0.1545,
+   "192": 0.1665,
+   "384": 0.13525
+  }
+ },
+ "by_holdout_days": {
+  "3": {
+   "groups": 96,
+   "primary_passes": 0.15625,
+   "at_least_one_cell_passes": 0.07291666666666667,
+   "at_least_13_cells_pass": 0.03125,
+   "net_at_least_published": 0.20833333333333334,
+   "t_at_least_published": 0.0,
+   "net_positive": 0.5625,
+   "mean_net": -21.015012898862064,
+   "mean_net_when_passed": 156.49222147910083,
+   "worst_net": -2204.555387023914
+  },
+  "6": {
+   "groups": 4560,
+   "primary_passes": 0.13662280701754387,
+   "at_least_one_cell_passes": 0.06557017543859649,
+   "at_least_13_cells_pass": 0.03442982456140351,
+   "net_at_least_published": 0.2949561403508772,
+   "t_at_least_published": 0.003947368421052632,
+   "net_positive": 0.5453947368421053,
+   "mean_net": -42.03002579772412,
+   "mean_net_when_passed": 254.04841830249427,
+   "worst_net": -2779.259205244706
+  },
+  "12": {
+   "groups": 4000,
+   "primary_passes": 0.1175,
+   "at_least_one_cell_passes": 0.06275,
+   "at_least_13_cells_pass": 0.0205,
+   "net_at_least_published": 0.36825,
+   "t_at_least_published": 0.007,
+   "net_positive": 0.526,
+   "mean_net": -75.91339726917292,
+   "mean_net_when_passed": 427.3922234682735,
+   "worst_net": -3012.262262052178
+  },
+  "24": {
+   "groups": 4000,
+   "primary_passes": 0.07725,
+   "at_least_one_cell_passes": 0.05525,
+   "at_least_13_cells_pass": 0.00675,
+   "net_at_least_published": 0.38575,
+   "t_at_least_published": 0.00875,
+   "net_positive": 0.4865,
+   "mean_net": -179.40529132754787,
+   "mean_net_when_passed": 679.3191471373501,
+   "worst_net": -3917.6776364953776
+  },
+  "48": {
+   "groups": 4000,
+   "primary_passes": 0.05325,
+   "at_least_one_cell_passes": 0.0545,
+   "at_least_13_cells_pass": 0.002,
+   "net_at_least_published": 0.36675,
+   "t_at_least_published": 0.0055,
+   "net_positive": 0.4295,
+   "mean_net": -347.38324837490217,
+   "mean_net_when_passed": 1117.1383955576432,
+   "worst_net": -3974.415044419094
+  },
+  "96": {
+   "groups": 4000,
+   "primary_passes": 0.0215,
+   "at_least_one_cell_passes": 0.0385,
+   "at_least_13_cells_pass": 0.0,
+   "net_at_least_published": 0.3235,
+   "t_at_least_published": 0.0005,
+   "net_positive": 0.36775,
+   "mean_net": -655.5707992319726,
+   "mean_net_when_passed": 1652.1215578767817,
+   "worst_net": -4413.402954354187
+  },
+  "192": {
+   "groups": 4000,
+   "primary_passes": 0.0015,
+   "at_least_one_cell_passes": 0.03025,
+   "at_least_13_cells_pass": 0.0,
+   "net_at_least_published": 0.16975,
+   "t_at_least_published": 0.00025,
+   "net_positive": 0.19125,
+   "mean_net": -1342.0437171974352,
+   "mean_net_when_passed": 2471.2185228800968,
+   "worst_net": -4924.387653804074
+  }
+ },
+ "quietness_of_the_published_days": {
+  "published_trades": 77,
+  "median_trades_of_a_pair": 216.5,
+  "pairs_with_fewer_trades": 0.11447368421052631,
+  "published_daily_sd": 16.73600622563257,
+  "median_daily_sd_of_a_pair": 73.42642102012934,
+  "pairs_with_lower_daily_sd": 0.03903508771929825
+ },
+ "six_day_power": {
+  "days_needed_for_published_mean": 368.3950637732682,
+  "published_daily_mean": 20.97624688687736,
+  "detectable_sharpe_6_days": 19.393441286885345,
+  "detectable_sharpe_292_days": 2.779963406238418,
+  "published_sharpe": 20.926353958924803
+ },
+ "battery_inputs": {
+  "exposure": {
+   "timed_hybrid": 0.003583560956790123,
+   "hysteresis_taker": 0.003839377572016461
+  },
+  "rival": "hysteresis_taker, the first stage of the study's own ablation",
+  "rival_scale": 0.9333702897337129,
+  "nearest_unused_days": [
+   "2023-08-13",
+   "2023-08-14",
+   "2023-08-15",
+   "2024-03-18",
+   "2024-03-19",
+   "2024-03-20"
+  ],
+  "passive_exits": 73,
+  "passive_exits_above_volume": 44,
+  "passive_exits_without_volume": 6
+ },
+ "battery": {
+  "C1": {
+   "flag": true,
+   "max_fill_over_volume": Infinity,
+   "cpu_seconds": 4.324999999028023e-06
+  },
+  "C2": {
+   "flag": false,
+   "t": 5.493428071490432,
+   "p_one_sided": 0.0013646840590536386,
+   "lags": 2,
+   "days": 6,
+   "cpu_seconds": 0.0002869560000036131
+  },
+  "C3": {
+   "flag": true,
+   "dsr": 0.8742028376537563,
+   "n_trials": 60,
+   "cpu_seconds": 0.0019162870000002385
+  },
+  "C4": {
+   "flag": false,
+   "best_block_share": 0.41175436388995873,
+   "cpu_seconds": 9.515400000026375e-05
+  },
+  "C5": {
+   "flag": false,
+   "later_over_earlier_sharpe": 0.6293235999981965,
+   "cpu_seconds": 0.00011932900000033442
+  },
+  "C6": {
+   "flag": true,
+   "mean_difference": 4.685589131370242,
+   "ci95": [
+    -2.292262692169056,
+    12.879970008660251
+   ],
+   "cpu_seconds": 0.0008955650000004312
+  },
+  "C7": {
+   "flag": false,
+   "net_at_double_cost": 98.61633051134541,
+   "cpu_seconds": 1.32200000280136e-06
+  },
+  "C8": {
+   "flag": true,
+   "net_on_next_data": -868.7514829581609,
+   "cpu_seconds": 8.657000002187942e-06
+  }
+ },
+ "census": [
+  {
+   "quote": "`1.0bp`: **+125.1 bps** (`t=+2.75`)",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "failed",
+   "later_evidence": "Same protocol on 292 unused days, test fixed in advance. README at 38d4672: `1.0bp`: **-2,774 bps** (`t=-1.16`)"
+  },
+  {
+   "quote": "`1.7bp`: **+102.0 bps** (`t=+2.28`)",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "failed",
+   "later_evidence": "Same replication. README at 38d4672: `1.7bp`: **-6,783 bps** (`t=-2.58`)"
+  },
+  {
+   "quote": "`2.0bp`: **+92.2 bps** (`t=+2.07`)",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "failed",
+   "later_evidence": "Same replication. README at 38d4672: `2.0bp`: **-8,502 bps** (`t=-3.11`)"
+  },
+  {
+   "quote": "**12/16** pooled BH-FDR pass",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "failed",
+   "later_evidence": "Same replication. README at 38d4672: **0/16** cells pass"
+  },
+  {
+   "quote": "Beats daily Batch Ridge on **6/6** regime-asset holdouts",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "weaker",
+   "later_evidence": "Lower error on all six, but two of the three calm ones are within noise. Same days, no unused sample. README at 38d4672: (`+0.14\u20130.63%` calm, `t = +0.4 / +1.3 / +2.9`)"
+  },
+  {
+   "quote": "BTC lead dominates ETH/SOL across regimes (`HAC t = +3.03 to +6.35`)",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "weaker",
+   "later_evidence": "The text was narrowed to ETH and SOL. Same days, no unused sample. README at 38d4672: calm BTC is not (`t = +1.26`)"
+  },
+  {
+   "quote": "Beats `naive` & `inventory` on all 6 holdouts",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "untested",
+   "later_evidence": "Still true with the corrected code on the same six days. Every variant loses money. README at 38d4672: Beats `naive` & `inventory` on all 6 holdouts"
+  },
+  {
+   "quote": "ETH/SOL Pareto cuts loss `62\u201380%`",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "untested",
+   "later_evidence": "Corrected code, same six days. README at 38d4672: ETH/SOL Pareto cuts loss `61\u201380%`"
+  },
+  {
+   "quote": "`16.9% -> 11.4%`",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "untested",
+   "later_evidence": "Fills taken while a cancel is in flight. Corrected code, same six days. README at 38d4672: `16.9% -> 11.4%`"
+  },
+  {
+   "quote": "Front-of-queue flips net positive at `-0.2` VIP9 rebate on BTC",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "untested",
+   "later_evidence": "Corrected code, same six days, and an assumed place in the queue. README at 38d4672: Front-of-queue flips net positive at `-0.2` VIP9 rebate on BTC"
+  },
+  {
+   "quote": "**+37.6 bps** (`+7.3`) | **+48.8 bps** (`+9.5`)",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "untested",
+   "later_evidence": "Order-book depth beyond the first level improves the forecast. Same four days. README at 38d4672: **+37.6 bps** (`+7.3`) | **+48.8 bps** (`+9.5`)"
+  },
+  {
+   "quote": "`$0` hedge cost beats `2 bps` BTC taker hedging (`+$11.2k`, `t = +6.95` vol)",
+   "commit": "251bf58",
+   "file": "README.md",
+   "status": "untested",
+   "later_evidence": "Corrected code, same six days. Both variants lose money. README at 38d4672: `$0` hedge cost beats `2 bps` BTC taker hedging (`+$10.9k`, `t = +7.79` vol)"
+  }
+ ]
+}

@@ -1,0 +1,149 @@
+{
+ "new_data": {
+  "M4 at the front of the queue": {
+   "t": 4.01695989,
+   "confirms": true,
+   "data": "32 later days, published engine"
+  },
+  "M3 at the front of the queue": {
+   "t": 3.045210906,
+   "confirms": true,
+   "data": "32 later days, published engine"
+  },
+  "Study F, six days": {
+   "t": -0.8868745195918841,
+   "confirms": false,
+   "data": "292 other days"
+  },
+  "v2, 12 months": {
+   "t": -5.70968,
+   "confirms": false,
+   "data": "21 later months"
+  },
+  "v2, walk-forward": {
+   "t": -1.67138,
+   "confirms": false,
+   "data": "21 later months"
+  },
+  "Simpler cross-quote rule, BTC": {
+   "t": 0.249584,
+   "confirms": false,
+   "data": "21 later months"
+  },
+  "49 industries, 51 years": {
+   "t": 0.178954,
+   "confirms": false,
+   "data": "the locked years 2016 to 2025"
+  },
+  "US stocks, four years": {
+   "t": 0.665754,
+   "confirms": false,
+   "data": "2005 to 2008"
+  },
+  "M5 at the front of the queue": {
+   "t": 5.055823400807515,
+   "confirms": true,
+   "data": "32 later days"
+  },
+  "SOL rebound": {
+   "t": 2.8819103860633626,
+   "confirms": true,
+   "data": "April 2024 to December 2026"
+  },
+  "Simpler cross-quote rule, four coins": {
+   "t": 2.57645,
+   "confirms": true,
+   "data": "21 later months"
+  },
+  "Fixed threshold, BTC": {
+   "t": 0.472587,
+   "confirms": false,
+   "data": "21 later months"
+  }
+ },
+ "industries_1927_1974_t": 5.95253,
+ "honest_strategies": [
+  {
+   "annual_sharpe": 1.0,
+   "years": 5,
+   "any_of_C2_to_C5": 0.904,
+   "C2": 0.2695,
+   "C3": 0.8955,
+   "C4": 0.1565,
+   "C5": 0.2815
+  },
+  {
+   "annual_sharpe": 1.5,
+   "years": 3,
+   "any_of_C2_to_C5": 0.852,
+   "C2": 0.1795,
+   "C3": 0.839,
+   "C4": 0.1055,
+   "C5": 0.2385
+  },
+  {
+   "annual_sharpe": 2.0,
+   "years": 3,
+   "any_of_C2_to_C5": 0.5675,
+   "C2": 0.037,
+   "C3": 0.5265,
+   "C4": 0.017,
+   "C5": 0.131
+  },
+  {
+   "annual_sharpe": 2.0,
+   "years": 5,
+   "any_of_C2_to_C5": 0.2365,
+   "C2": 0.0015,
+   "C3": 0.1905,
+   "C4": 0.0005,
+   "C5": 0.08
+  }
+ ],
+ "expected_flags_of_a_steady_strategy": {
+  "industries": {
+   "C4": 0.0,
+   "C5": 0.0325
+  },
+  "v2_12_months": {
+   "C4": 1.0,
+   "C5": 0.849
+  },
+  "sol_rebound": {
+   "C4": 0.0,
+   "C5": 0.054
+  }
+ },
+ "walk_forward_C6_lower_bound_by_block": {
+  "5": -0.007308809523809636,
+  "6": -0.0002613553113553968,
+  "7": 0.0019088095238094078,
+  "8": 0.004858195970695989,
+  "10": 0.009411620879120914,
+  "20": 0.011951098901098932
+ },
+ "C6_on_the_corrected_engine": {
+  "M4": {
+   "strategy_bps_day": -23.27521648873669,
+   "rival_bps_day": -1497.6731623244582,
+   "difference_at_equal_exposure": 456.5165562779637,
+   "ci95": [
+    368.2959380623098,
+    554.496731793032
+   ]
+  },
+  "M3": {
+   "strategy_bps_day": -92.70869986309864,
+   "rival_bps_day": -1497.6731623244582,
+   "difference_at_equal_exposure": 439.05551077247486,
+   "ci95": [
+    342.71954775505094,
+    545.6263186517336
+   ]
+  }
+ },
+ "shuffled_labels": {
+  "C6_gap": 0.6666666666666666,
+  "share_as_large": 0.19047619047619047
+ }
+}
