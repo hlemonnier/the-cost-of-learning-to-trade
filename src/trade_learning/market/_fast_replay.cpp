@@ -12,11 +12,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <deque>
 #include <exception>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -29,37 +29,17 @@ constexpr double kLn2 = 0.693147180559945309417232121458176568;
 constexpr double kPriceEps = 1e-12;
 constexpr double kClipEps = 1e-9;
 
-// ---------------------------------------------------------------------------
-// RAII CPython buffer view (zero-copy direct access to contiguous NumPy arrays)
-// ---------------------------------------------------------------------------
-
-inline char strip_byteorder(const char* fmt) noexcept {
-  if (fmt == nullptr || fmt[0] == '\0') {
-    return '\0';
-  }
-  const char c0 = fmt[0];
-  if (c0 == '@' || c0 == '=' || c0 == '<' || c0 == '>' || c0 == '!') {
-    return fmt[1];
-  }
-  return c0;
-}
-
+// native.py sends bare native formats: 'd' for doubles, one of "bilq" for integers.
 template <typename T>
 [[nodiscard]] inline bool format_matches(const Py_buffer& buf) noexcept {
-  if (buf.itemsize != static_cast<Py_ssize_t>(sizeof(T))) {
+  if (buf.format == nullptr || buf.itemsize != static_cast<Py_ssize_t>(sizeof(T))) {
     return false;
   }
-  const char code = strip_byteorder(buf.format);
+  const std::string_view format = buf.format;
   if constexpr (std::is_same_v<T, double>) {
-    return code == 'd';
-  } else if constexpr (std::is_same_v<T, int64_t>) {
-    return code == 'q' || (code == 'l' && sizeof(long) == 8);
-  } else if constexpr (std::is_same_v<T, int32_t>) {
-    return code == 'i' || (code == 'l' && sizeof(long) == 4);
-  } else if constexpr (std::is_same_v<T, int8_t>) {
-    return code == 'b' || code == '?';
+    return format == "d";
   } else {
-    return false;
+    return format == "b" || format == "i" || format == "l" || format == "q";
   }
 }
 
@@ -72,57 +52,9 @@ class BufferView {
   BufferView(const BufferView&) = delete;
   BufferView& operator=(const BufferView&) = delete;
 
-  BufferView(BufferView&& other) noexcept
-      : buf_(other.buf_), acquired_(other.acquired_) {
-    other.acquired_ = false;
-  }
-
-  BufferView& operator=(BufferView&& other) noexcept {
-    if (this != &other) {
-      release();
-      buf_ = other.buf_;
-      acquired_ = other.acquired_;
-      other.acquired_ = false;
-    }
-    return *this;
-  }
-
   bool acquire_1d(
       PyObject* obj, bool writable, const char* name, int64_t expected_len = -1) {
-    release();
-    const int flags =
-        PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (writable ? PyBUF_WRITABLE : 0);
-    if (PyObject_GetBuffer(obj, &buf_, flags) != 0) {
-      return false;
-    }
-    acquired_ = true;
-    if (buf_.ndim != 1) {
-      PyErr_Format(PyExc_ValueError, "%s must be a 1D contiguous array", name);
-      release();
-      return false;
-    }
-    if (!format_matches<T>(buf_)) {
-      PyErr_Format(
-          PyExc_TypeError,
-          "%s has incompatible dtype (format=%s, itemsize=%zd)",
-          name,
-          buf_.format ? buf_.format : "<null>",
-          buf_.itemsize);
-      release();
-      return false;
-    }
-    const int64_t n = static_cast<int64_t>(buf_.shape[0]);
-    if (expected_len >= 0 && n != expected_len) {
-      PyErr_Format(
-          PyExc_ValueError,
-          "%s length mismatch: expected %lld, got %lld",
-          name,
-          static_cast<long long>(expected_len),
-          static_cast<long long>(n));
-      release();
-      return false;
-    }
-    return true;
+    return acquire(obj, writable, name, 1) && check_dim(name, 0, expected_len);
   }
 
   bool acquire_2d(
@@ -131,51 +63,8 @@ class BufferView {
       const char* name,
       int64_t expected_rows = -1,
       int64_t expected_cols = -1) {
-    release();
-    const int flags =
-        PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (writable ? PyBUF_WRITABLE : 0);
-    if (PyObject_GetBuffer(obj, &buf_, flags) != 0) {
-      return false;
-    }
-    acquired_ = true;
-    if (buf_.ndim != 2) {
-      PyErr_Format(PyExc_ValueError, "%s must be a 2D contiguous array", name);
-      release();
-      return false;
-    }
-    if (!format_matches<T>(buf_)) {
-      PyErr_Format(
-          PyExc_TypeError,
-          "%s has incompatible dtype (format=%s, itemsize=%zd)",
-          name,
-          buf_.format ? buf_.format : "<null>",
-          buf_.itemsize);
-      release();
-      return false;
-    }
-    const int64_t rows = static_cast<int64_t>(buf_.shape[0]);
-    const int64_t cols = static_cast<int64_t>(buf_.shape[1]);
-    if (expected_rows >= 0 && rows != expected_rows) {
-      PyErr_Format(
-          PyExc_ValueError,
-          "%s row count mismatch: expected %lld, got %lld",
-          name,
-          static_cast<long long>(expected_rows),
-          static_cast<long long>(rows));
-      release();
-      return false;
-    }
-    if (expected_cols >= 0 && cols != expected_cols) {
-      PyErr_Format(
-          PyExc_ValueError,
-          "%s col count mismatch: expected %lld, got %lld",
-          name,
-          static_cast<long long>(expected_cols),
-          static_cast<long long>(cols));
-      release();
-      return false;
-    }
-    return true;
+    return acquire(obj, writable, name, 2) && check_dim(name, 0, expected_rows) &&
+           check_dim(name, 1, expected_cols);
   }
 
   void release() noexcept {
@@ -185,7 +74,6 @@ class BufferView {
     }
   }
 
-  [[nodiscard]] bool valid() const noexcept { return acquired_; }
   [[nodiscard]] const T* cdata() const noexcept {
     return acquired_ ? static_cast<const T*>(buf_.buf) : nullptr;
   }
@@ -195,22 +83,57 @@ class BufferView {
   [[nodiscard]] int64_t size() const noexcept {
     return acquired_ ? static_cast<int64_t>(buf_.len / buf_.itemsize) : 0;
   }
-  [[nodiscard]] int64_t dim0() const noexcept {
-    return (acquired_ && buf_.ndim >= 1) ? static_cast<int64_t>(buf_.shape[0]) : 0;
-  }
   [[nodiscard]] int64_t dim1() const noexcept {
     return (acquired_ && buf_.ndim >= 2) ? static_cast<int64_t>(buf_.shape[1]) : 0;
   }
 
  private:
+  // After an error the destructor releases the buffer.
+  bool acquire(PyObject* obj, bool writable, const char* name, int ndim) {
+    release();
+    const int flags =
+        PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (writable ? PyBUF_WRITABLE : 0);
+    if (PyObject_GetBuffer(obj, &buf_, flags) != 0) {
+      return false;
+    }
+    acquired_ = true;
+    if (buf_.ndim != ndim) {
+      PyErr_Format(
+          PyExc_ValueError, "%s must be a %dD contiguous array", name, ndim);
+      return false;
+    }
+    if (!format_matches<T>(buf_)) {
+      PyErr_Format(
+          PyExc_TypeError,
+          "%s has incompatible dtype (format=%s, itemsize=%zd)",
+          name,
+          buf_.format ? buf_.format : "<null>",
+          buf_.itemsize);
+      return false;
+    }
+    return true;
+  }
+
+  bool check_dim(const char* name, int axis, int64_t expected) const {
+    const int64_t n = static_cast<int64_t>(buf_.shape[axis]);
+    if (expected < 0 || n == expected) {
+      return true;
+    }
+    PyErr_Format(
+        PyExc_ValueError,
+        "%s length mismatch on axis %d: expected %lld, got %lld",
+        name,
+        axis,
+        static_cast<long long>(expected),
+        static_cast<long long>(n));
+    return false;
+  }
+
   Py_buffer buf_{};
   bool acquired_ = false;
 };
 
-// ---------------------------------------------------------------------------
-// Exact Shewchuk floating-point summation (bit-exact match with math.fsum)
-// ---------------------------------------------------------------------------
-
+// Exact Shewchuk floating-point summation (bit-exact match with math.fsum).
 struct ExactSum {
   std::vector<double> partials;
 
@@ -263,9 +186,7 @@ struct ExactSum {
   }
 };
 
-// ---------------------------------------------------------------------------
-// Math & search primitives matching Python reference exactly
-// ---------------------------------------------------------------------------
+// Math and search primitives matching the Python reference exactly.
 
 [[nodiscard]] inline double clamp_d(double v, double lo, double hi) noexcept {
   return (v < lo) ? lo : ((v > hi) ? hi : v);
@@ -317,10 +238,6 @@ struct ExactSum {
   }
   return static_cast<int64_t>(std::upper_bound(arr + cur, arr + hi, val) - arr);
 }
-
-// ---------------------------------------------------------------------------
-// Data views & core replay data structures
-// ---------------------------------------------------------------------------
 
 struct TapeView {
   BufferView<int64_t> q_ts;
@@ -482,10 +399,7 @@ struct ReplayOutput {
   std::vector<double> fill_markouts;  // row-major (n_fills, n_horizons)
 };
 
-// ---------------------------------------------------------------------------
-// Reservation-price quote builder (exact match with strategies.py)
-// ---------------------------------------------------------------------------
-
+// Reservation-price quote builder (exact match with strategies.py).
 [[nodiscard]] inline QuoteActionCpp build_quotes_from_reservation(
     double snap_bid_px,
     double snap_ask_px,
@@ -528,10 +442,6 @@ struct ReplayOutput {
 
   return act;
 }
-
-// ---------------------------------------------------------------------------
-// LOB execution helpers (L2 queue lookup + time-ordered trade and quote scan)
-// ---------------------------------------------------------------------------
 
 inline std::pair<double, bool> l2_queue_at_price(
     const TapeView& tape, int64_t q_pos, int side, double price) noexcept {
@@ -642,10 +552,7 @@ inline void scan_resting_order(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Core templated event-driven replay loop (zero virtual-call overhead)
-// ---------------------------------------------------------------------------
-
+// Event-driven replay loop, a template so that no step makes a virtual call.
 template <typename StepFn>
 ReplayOutput run_replay_core(
     const TapeView& tape,
@@ -1200,10 +1107,6 @@ ReplayOutput run_replay_core(
   return out;
 }
 
-// ---------------------------------------------------------------------------
-// Strategy parameters, calibration, and online 3-state HMM filter (B0..M2 + hooks)
-// ---------------------------------------------------------------------------
-
 struct CalibCpp {
   double sigma_bps_per_sqrt_s = 1.0;
   double kappa_per_bps = 0.5;
@@ -1489,9 +1392,13 @@ struct OnlineToxicityFilterCpp {
   }
 };
 
-// ---------------------------------------------------------------------------
-// Python argument parsers & output packers
-// ---------------------------------------------------------------------------
+template <std::size_t N>
+bool copy_array(PyObject* obj, const char* name, std::array<double, N>& out) {
+  BufferView<double> view;
+  if (!view.acquire_1d(obj, false, name, static_cast<int64_t>(N))) return false;
+  std::copy_n(view.cdata(), N, out.begin());
+  return true;
+}
 
 bool parse_tape(PyObject* tape_tuple, TapeView& tv) {
   PyObject* o_qts = nullptr;
@@ -1991,10 +1898,6 @@ PyObject* pack_replay_output(
   return d;
 }
 
-// ---------------------------------------------------------------------------
-// Python entry point 1: build_replay_index_raw
-// ---------------------------------------------------------------------------
-
 static PyObject* py_build_replay_index_raw(PyObject* self, PyObject* args) {
   (void)self;
   PyObject* in_tuple = nullptr;
@@ -2372,10 +2275,6 @@ static PyObject* py_build_replay_index_raw(PyObject* self, PyObject* args) {
   Py_RETURN_NONE;
 }
 
-// ---------------------------------------------------------------------------
-// Python entry point 2: replay_strategy_raw (B0..M2 + extensible hooks)
-// ---------------------------------------------------------------------------
-
 static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
   (void)self;
   PyObject* o_tape = nullptr;
@@ -2396,7 +2295,6 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
   if (!parse_index(o_idx, idx)) return nullptr;
   if (!parse_config(o_cfg, cfg)) return nullptr;
 
-  // Parse strategy spec
   int strat_code = 0;
   double dt_s = 1.0;
   double offset_bps = 0.0;
@@ -2445,15 +2343,9 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
     PyObject* o_xs = nullptr;
     PyObject* o_ab = nullptr;
     if (!PyArg_ParseTuple(o_cal_alpha, "OOO", &o_xm, &o_xs, &o_ab)) return nullptr;
-    BufferView<double> xm_v;
-    BufferView<double> xs_v;
-    BufferView<double> ab_v;
-    if (!xm_v.acquire_1d(o_xm, false, "alpha_x_mean", 4)) return nullptr;
-    if (!xs_v.acquire_1d(o_xs, false, "alpha_x_std", 4)) return nullptr;
-    if (!ab_v.acquire_1d(o_ab, false, "alpha_beta", 4)) return nullptr;
-    std::memcpy(cal.alpha_x_mean.data(), xm_v.cdata(), 4 * sizeof(double));
-    std::memcpy(cal.alpha_x_std.data(), xs_v.cdata(), 4 * sizeof(double));
-    std::memcpy(cal.alpha_beta.data(), ab_v.cdata(), 4 * sizeof(double));
+    if (!copy_array(o_xm, "alpha_x_mean", cal.alpha_x_mean)) return nullptr;
+    if (!copy_array(o_xs, "alpha_x_std", cal.alpha_x_std)) return nullptr;
+    if (!copy_array(o_ab, "alpha_beta", cal.alpha_beta)) return nullptr;
 
     if (!PyArg_ParseTuple(
             o_params,
@@ -2513,55 +2405,30 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
             &hp.private_markout_weight)) {
       return nullptr;
     }
-    BufferView<double> om_v;
-    BufferView<double> os_v;
-    BufferView<double> pi_v;
-    BufferView<double> tr_v;
-    BufferView<double> em_v;
-    BufferView<double> ev_v;
-    BufferView<double> rs_v;
-    BufferView<double> ra_v;
-    BufferView<double> rk_v;
-    BufferView<double> ras_v;
-    BufferView<double> m1m_v;
-    BufferView<double> m1s_v;
-    if (!om_v.acquire_1d(o_om, false, "hmm.obs_mean", 4)) return nullptr;
-    if (!os_v.acquire_1d(o_os, false, "hmm.obs_std", 4)) return nullptr;
-    if (!pi_v.acquire_1d(o_pi, false, "hmm.pi", 3)) return nullptr;
-    if (!tr_v.acquire_1d(o_tr, false, "hmm.trans_flat", 9)) return nullptr;
-    if (!em_v.acquire_1d(o_em, false, "hmm.emit_mean_flat", 12)) return nullptr;
-    if (!ev_v.acquire_1d(o_ev, false, "hmm.emit_var_flat", 12)) return nullptr;
-    if (!rs_v.acquire_1d(o_rs, false, "hmm.regime_sigma_bps", 3)) return nullptr;
-    if (!ra_v.acquire_1d(o_ra, false, "hmm.regime_A_per_s", 3)) return nullptr;
-    if (!rk_v.acquire_1d(o_rk, false, "hmm.regime_kappa_per_bps", 3)) return nullptr;
-    if (!ras_v.acquire_1d(o_ras, false, "hmm.regime_adverse_selection_bps", 3))
-      return nullptr;
-    if (!m1m_v.acquire_1d(o_m1m, false, "hmm.regime_private_mk1s_mean_bps", 3))
-      return nullptr;
-    if (!m1s_v.acquire_1d(o_m1s, false, "hmm.regime_private_mk1s_std_bps", 3))
-      return nullptr;
+    std::array<double, 12> emit_var;
+    std::array<double, 3> mk1_std;
+    if (!copy_array(o_om, "hmm.obs_mean", hp.obs_mean)) return nullptr;
+    if (!copy_array(o_os, "hmm.obs_std", hp.obs_std)) return nullptr;
+    if (!copy_array(o_pi, "hmm.pi", hp.pi)) return nullptr;
+    if (!copy_array(o_tr, "hmm.trans_flat", hp.trans)) return nullptr;
+    if (!copy_array(o_em, "hmm.emit_mean_flat", hp.emit_mean)) return nullptr;
+    if (!copy_array(o_ev, "hmm.emit_var_flat", emit_var)) return nullptr;
+    if (!copy_array(o_rs, "hmm.regime_sigma_bps", hp.r_sig)) return nullptr;
+    if (!copy_array(o_ra, "hmm.regime_A_per_s", hp.r_a)) return nullptr;
+    if (!copy_array(o_rk, "hmm.regime_kappa_per_bps", hp.r_k)) return nullptr;
+    if (!copy_array(o_ras, "hmm.regime_adverse_selection_bps", hp.r_as)) return nullptr;
+    if (!copy_array(o_m1m, "hmm.regime_private_mk1s_mean_bps", hp.mk1_m)) return nullptr;
+    if (!copy_array(o_m1s, "hmm.regime_private_mk1s_std_bps", mk1_std)) return nullptr;
 
-    std::memcpy(hp.obs_mean.data(), om_v.cdata(), 4 * sizeof(double));
-    std::memcpy(hp.obs_std.data(), os_v.cdata(), 4 * sizeof(double));
-    std::memcpy(hp.pi.data(), pi_v.cdata(), 3 * sizeof(double));
-    std::memcpy(hp.trans.data(), tr_v.cdata(), 9 * sizeof(double));
-    std::memcpy(hp.emit_mean.data(), em_v.cdata(), 12 * sizeof(double));
-    std::memcpy(hp.r_sig.data(), rs_v.cdata(), 3 * sizeof(double));
-    std::memcpy(hp.r_a.data(), ra_v.cdata(), 3 * sizeof(double));
-    std::memcpy(hp.r_k.data(), rk_v.cdata(), 3 * sizeof(double));
-    std::memcpy(hp.r_as.data(), ras_v.cdata(), 3 * sizeof(double));
-    std::memcpy(hp.mk1_m.data(), m1m_v.cdata(), 3 * sizeof(double));
-
-    const double* ev_ptr = ev_v.cdata();
     for (int s = 0; s < 3; ++s) {
       double ld = 0.0;
       for (int d = 0; d < 4; ++d) {
-        const double v = ev_ptr[s * 4 + d];
+        const double v = emit_var[s * 4 + d];
         hp.emit_iv[s * 4 + d] = 1.0 / v;
         ld += std::log(kTwoPi * v);
       }
       hp.emit_ld[s] = ld;
-      const double ms = m1s_v.cdata()[s];
+      const double ms = mk1_std[s];
       const double ms2 = ms * ms;
       hp.mk1_iv[s] = 1.0 / ms2;
       hp.mk1_ld[s] = std::log(kTwoPi * ms2);
@@ -2599,7 +2466,6 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
   const double* dir_signal_ptr = dir_signal_v.cdata();
   const bool one_sided_toxic_pull = (one_sided_pull_i != 0);
 
-  // Parse optional output buffers
   PyObject* o_tinv = nullptr;
   PyObject* o_tmtm = nullptr;
   PyObject* o_beliefs = nullptr;
@@ -2986,10 +2852,6 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
   return pack_replay_output(out, cfg, o_frec_cls, &final_state);
 }
 
-// ---------------------------------------------------------------------------
-// Python entry point 3: replay_precomputed_quotes_raw
-// ---------------------------------------------------------------------------
-
 static PyObject* py_replay_precomputed_quotes_raw(PyObject* self, PyObject* args) {
   (void)self;
   PyObject* o_tape = nullptr;
@@ -3112,10 +2974,6 @@ static PyObject* py_replay_precomputed_quotes_raw(PyObject* self, PyObject* args
 
   return pack_replay_output(out, cfg, o_frec_cls);
 }
-
-// ---------------------------------------------------------------------------
-// Python entry point 4: replay_reservation_schedule_raw
-// ---------------------------------------------------------------------------
 
 static PyObject* py_replay_reservation_schedule_raw(PyObject* self, PyObject* args) {
   (void)self;
