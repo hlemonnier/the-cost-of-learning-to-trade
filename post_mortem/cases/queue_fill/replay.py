@@ -94,7 +94,7 @@ def ratio_bins(t: Table) -> list[Row]:
     covered = t["print_usd"] > 0
     ratio = np.divide(t["fill_usd"], t["print_usd"], out=np.full(covered.size, np.inf), where=covered)
     which = np.digitize(ratio * (1 - 1e-9), RATIO_BINS[1:-1])
-    sums = {k: np.bincount(which, t[k], len(RATIO_BINS) - 1) for k in ("fill_usd", "print_usd", "edge_usd")}
+    sums = {k: np.bincount(which, t[k], len(RATIO_BINS) - 1) for k in ("fill_usd", "edge_usd")}
     counts = np.bincount(which, minlength=len(RATIO_BINS) - 1)
     return [
         {"ratio_from": low, "ratio_to": high, "fills": counts[b]} | {k: v[b] for k, v in sums.items()}
@@ -168,7 +168,6 @@ class Study:
                 run, source = self.frontier.run_reservation_schedule, schedules[strategy.name]
             else:
                 run, source = self.replay.run_replay, strategy
-            start = time.process_time()
             result = run(index, source, config, record_fills=record)
             replayed = time.process_time()
             key = {"symbol": symbol, "date": date, "engine": engine, "strategy": strategy.name, "clip_usd": usd}
@@ -176,9 +175,7 @@ class Study:
                 "net_pnl_usd": result.net_pnl_usd,
                 "net_pnl_bps_day": result.net_pnl_bps_day,
                 "traded_notional_usd": result.traded_notional_usd,
-                "maker_fills": result.maker_fills,
                 "mean_abs_inventory_clips": result.mean_abs_inventory_clips,
-                "replay_cpu_seconds": replayed - start,
             }
             if record:
                 table = fill_table(result, index)
@@ -195,7 +192,6 @@ class Study:
             "symbol": symbol,
             "date": date,
             "tape_usd": usd.sum(),
-            "prints": usd.size,
             "median_print_usd": np.median(usd),
             "prints_below_clip": np.mean(usd < CLIP_USD),
             "volume_in_prints_below_clip": usd[usd < CLIP_USD].sum() / usd.sum(),

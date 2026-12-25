@@ -52,7 +52,6 @@ def run(src: SimpleNamespace, dataset: Path, n_boot: int = 2, **costs: float) ->
         )
     return {
         "summary": tables["stitched_summary"].set_index("strategy"),
-        "folds": tables["fold_metrics"],
         "bootstrap": tables["bootstrap"].set_index("comparison"),
         "returns": tables["stitched_returns"],
         "grid_daily": pd.concat(grid_daily, axis=1),

@@ -21,7 +21,7 @@ CONSERVATIVE = "results/market/multi_regime_daily_conservative.csv"
 B0, B3 = "B0_StaticTouch", "B3_AdaptiveEWMA_CJ"
 M1, M3, M4, M5 = "M1_PublicHMM_CJ", "M3_LeadLagHMM_CJ", "M4_AsymSkewLeadLagHMM_CJ", "M5_FillEdge"
 STUDIED = (M1, M3, M4)
-CLIP_USD, CLIPS, CAPITAL_USD = 10_000.0, 10, 100_000.0
+CLIP_USD, CAPITAL_USD = 10_000.0, 100_000.0
 CHOSEN_DATE, CHOSEN_SYMBOLS = "2023-08-16", ("BTCUSDT", "SOLUSDT")
 
 
