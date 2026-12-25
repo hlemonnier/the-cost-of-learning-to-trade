@@ -5,18 +5,13 @@ Maintains a joint belief over four latent states:
 represented in product coordinates ``(w, b0, b1)`` where ``w = P(M0)`` and
 ``b_m = P(H=+1 | M_m)``.
 
-Key design upgrades over the legacy dense-table prototype:
-1. Supports arbitrary two-model pairs ``(theta_0, kappa_0)`` vs
-   ``(theta_1, kappa_1)`` (both second-order persistence uncertainty and
-   first-order toxicity uncertainty).
-2. Supports both ``symmetric`` (``rho in {-theta, +theta}``) and realistic
-   ``benign_toxic`` (``rho in {0, +theta}``) adverse-selection regimes.
-3. Supports ``uniform``, ``endpoint_sine`` (uniform weight + Chebyshev-Lobatto
+Features:
+1. Supports ``uniform``, ``endpoint_sine`` (uniform weight + Chebyshev-Lobatto
    conditional beliefs), and full ``chebyshev`` (Chebyshev-Lobatto on all three
    axes) physical belief meshes with exact multilinear barycentric interpolation.
-4. Stores optimal policies as compact ``int8`` tables (88x smaller than dense
+2. Stores optimal policies as compact ``int8`` tables (88x smaller than dense
    float64 Q-tables) with exact lossless turnpike horizon compression.
-5. Computes delayed-revelation relaxations (U0, U1, U2, U3) AND exact
+3. Computes delayed-revelation relaxations (U0, U1, U2, U3) AND exact
    zero-variance DP policy evaluations of ``weighted_q``, ``frozen_model``,
    and ``no_feedback`` on the true joint-belief Bayes operator.
 """
@@ -127,10 +122,6 @@ class JointSolverSpec:
             ("known_quadrature_points", 1),
         ):
             object.__setattr__(self, name, _validate_int(name, getattr(self, name), lower))
-
-    @property
-    def grid_shape(self) -> tuple[int, int, int]:
-        return (self.weight_points, self.belief_points, self.belief_points)
 
     @property
     def grid_size(self) -> int:
@@ -333,63 +324,6 @@ def filter_step_general(
     return next_b, joint_lw - pred_ll[:, None], pred_ll
 
 
-def update_joint(
-    joint: np.ndarray,
-    signal: np.ndarray,
-    return_: np.ndarray,
-    actions: np.ndarray,
-    fills: np.ndarray,
-    thetas: tuple[float, float] = (0.35, 0.35),
-    kappas: tuple[float, float] = (0.002, 0.10),
-    mode: str = "bayes",
-    regime_mode: str = "symmetric",
-) -> np.ndarray:
-    """Condition four-state joint belief on selected feedback, then predict ``H_{t+1}``."""
-    if mode not in UPDATE_MODES:
-        raise ValueError(f"unknown update mode {mode!r}")
-    spec = JointSolverSpec(thetas=thetas, kappas=kappas, horizon=0, regime_mode=regime_mode)
-    p = _validated_joint(joint)
-    orig_shape = p.shape
-    p_flat = p.reshape(-1, 4)
-    ll = observation_log_likelihood_general(
-        np.asarray(signal).reshape(-1),
-        np.asarray(return_, dtype=np.float64).reshape(-1),
-        np.asarray(actions).reshape(-1),
-        np.asarray(fills).reshape(-1, 2),
-        spec.thetas,
-        spec.regime_mode,
-    )
-    if len(ll) != len(p_flat):
-        raise ValueError("feedback count must equal joint belief count")
-    coords = joint_to_coordinates(p_flat)
-    prior_w = np.stack((coords[:, 0], 1.0 - coords[:, 0]), axis=1)
-    b = coords[:, 1:]
-    if mode == "no_feedback":
-        weights = prior_w
-    else:
-        with np.errstate(divide="ignore", invalid="ignore"):
-            log_b = np.stack((np.log1p(-b), np.log(b)), axis=-1)
-        log_cond = log_b + ll
-        log_ev = logsumexp(log_cond, axis=-1)
-        cond_post = np.exp(log_cond[..., 1] - log_ev)
-        if mode == "frozen_model":
-            weights = prior_w
-            b = np.where(np.isfinite(log_ev), cond_post, b)
-        else:
-            with np.errstate(divide="ignore"):
-                log_w = np.log(prior_w)
-            log_joint_w = log_w + log_ev
-            log_mass = logsumexp(log_joint_w, axis=1)
-            if not np.isfinite(log_mass).all():
-                raise ArithmeticError("observation has zero probability under joint prior")
-            weights = np.exp(log_joint_w - log_mass[:, None])
-            b = np.where(weights > 0.0, cond_post, b)
-    k = np.asarray(spec.kappas, dtype=np.float64)
-    next_b = np.clip(k[None, :] + (1.0 - 2.0 * k[None, :]) * b, 0.0, 1.0)
-    out = np.stack((weights * (1.0 - next_b), weights * next_b), axis=-1).reshape(orig_shape)
-    return out / out.sum(axis=-1, keepdims=True)
-
-
 def _observation_outcomes(
     x: int,
     action: int,
@@ -477,7 +411,6 @@ class KnownModelSolution:
     beliefs: np.ndarray
     values: np.ndarray
     q_values: np.ndarray
-    solve_seconds: float
 
 
 def solve_known_model(
@@ -490,7 +423,6 @@ def solve_known_model(
     regime_mode: str = "symmetric",
 ) -> KnownModelSolution:
     """Solve single-model hidden-regime DP on Chebyshev-Lobatto belief nodes."""
-    started = time.perf_counter()
     beliefs = _chebyshev_unit_axis(belief_points)
     rm, rp = _regime_rhos(theta, regime_mode)
     sm, sp = np.sqrt(1.0 - rm * rm), np.sqrt(1.0 - rp * rp)
@@ -598,7 +530,6 @@ def solve_known_model(
         beliefs=beliefs,
         values=values,
         q_values=q_values,
-        solve_seconds=time.perf_counter() - started,
     )
 
 
@@ -633,8 +564,6 @@ def _interp_known_v(
     b: np.ndarray,
 ) -> np.ndarray:
     """Interpolate scalar known-model values on Chebyshev-Lobatto beliefs."""
-    if remaining == 0:
-        return -(H + CT) * np.abs(np.asarray(q, dtype=np.float64))
     beliefs = sol.beliefs
     nb = len(beliefs)
     pos = np.clip(np.asarray(b, dtype=np.float64), 0.0, 1.0)
@@ -746,8 +675,6 @@ class BeliefOperator:
         self.kernels: dict[tuple[int, int, int], sparse.csr_matrix] = {}
         nodes, weights = roots_hermitenorm(spec.quadrature_points)
         weights = weights / np.sqrt(2.0 * np.pi)
-        started = time.perf_counter()
-        max_mass_err = 0.0
         for xi, x in enumerate((-1, 0, 1)):
             for action in range(11):
                 grouped: dict[int, sparse.csr_matrix] = {}
@@ -770,17 +697,10 @@ class BeliefOperator:
                     total_mass += np.asarray(ker.sum(axis=1)).ravel()
                     self.kernels[(xi, action, dq)] = ker
                 err = float(np.max(np.abs(total_mass - 1.0)))
-                max_mass_err = max(max_mass_err, err)
                 if err > 2e-10:
                     raise ArithmeticError(
                         f"{mode} x={x} a={action} transition mass error {err:g}"
                     )
-        self.build_seconds = time.perf_counter() - started
-        self.max_transition_mass_error = max_mass_err
-        self.total_bytes = sum(
-            int(k.data.nbytes + k.indices.nbytes + k.indptr.nbytes)
-            for k in self.kernels.values()
-        )
 
     def apply(self, continuation: np.ndarray, rewards: np.ndarray) -> np.ndarray:
         """Apply one common-action Bellman Q step (supports batched trailing axis)."""
@@ -829,12 +749,9 @@ class CompactPolicyTable:
         """Build from ``(horizon, 2*qmax+1, 3, grid_size)`` ``int8`` actions."""
         arr = np.asarray(full_actions, dtype=np.int8)
         horizon = int(arr.shape[0])
-        if horizon == 0:
-            return cls(horizon=0, turnpike_horizon=0, qmax=qmax, actions=arr.copy())
         turnpike = horizon
         if compress and horizon > 1:
             last = arr[-1]
-            turnpike = horizon
             for idx in range(horizon - 2, -1, -1):
                 if np.array_equal(arr[idx], last):
                     turnpike = idx + 1
@@ -1256,14 +1173,8 @@ def solve_bayes_adaptive(
         full_actions["weighted_q"][rem - 1] = a_wq
 
     # 3. Build operators and run backward induction
-    op_meta: dict[str, dict] = {}
     for mode in ("frozen_model", "no_feedback"):
         op = BeliefOperator(spec, mode)
-        op_meta[mode] = {
-            "build_seconds": op.build_seconds,
-            "bytes": op.total_bytes,
-            "max_mass_error": op.max_transition_mass_error,
-        }
         for rem in range(1, spec.horizon + 1):
             scores = op.apply(values[mode][rem - 1], rewards)
             v_slice, a_slice = _select_values(scores)
@@ -1275,11 +1186,6 @@ def solve_bayes_adaptive(
 
     # Bayes operator handles bayes + reveal2 + reveal3 AND exact policy evaluation
     op_bayes = BeliefOperator(spec, "bayes")
-    op_meta["bayes"] = {
-        "build_seconds": op_bayes.build_seconds,
-        "bytes": op_bayes.total_bytes,
-        "max_mass_error": op_bayes.max_transition_mass_error,
-    }
     eval_tables: dict[str, np.ndarray] = {}
     if eval_policies:
         for name in ("weighted_q_eval", "frozen_model_eval", "no_feedback_eval"):
@@ -1333,8 +1239,6 @@ def solve_bayes_adaptive(
     solve_seconds = time.perf_counter() - started
     metadata = {
         "solve_seconds": solve_seconds,
-        "operators": op_meta,
-        "known_model_seconds": (km0.solve_seconds, km1.solve_seconds),
         "turnpike_horizons": {
             k: pt.turnpike_horizon for k, pt in policy_tables.items()
         },
@@ -1345,7 +1249,6 @@ def solve_bayes_adaptive(
         "compression_ratios": {
             k: pt.compression_ratio for k, pt in policy_tables.items()
         },
-        "value_table_bytes": sum(int(v.nbytes) for v in values.values()),
     }
     return BayesAdaptiveResult(
         spec=spec,

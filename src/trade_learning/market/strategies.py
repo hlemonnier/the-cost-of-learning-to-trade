@@ -268,7 +268,7 @@ class StaticCarteaJaimungalStrategy:
         )
 
 
-class AdaptiveEWMACarteaJaimungalStrategy:
+class AdaptiveEWMACarteaJaimungalStrategy(StaticCarteaJaimungalStrategy):
     """B3: Online EWMA volatility + vol-scaled kappa/AS + OFI alpha (no HMM)."""
 
     name = "B3_AdaptiveEWMA_CJ"
@@ -279,22 +279,13 @@ class AdaptiveEWMACarteaJaimungalStrategy:
         params: StrategyParams | None = None,
         dt_s: float = 1.0,
     ) -> None:
-        self.cal = calibration
-        self.params = params or StrategyParams()
-        self.dt_s = float(dt_s)
+        super().__init__(calibration, params, dt_s)
         self._a10 = 1.0 - math.exp(-math.log(2.0) / (10.0 / self.dt_s))
-        self._a5 = 1.0 - math.exp(-math.log(2.0) / (5.0 / self.dt_s))
-        self._a3 = 1.0 - math.exp(-math.log(2.0) / (3.0 / self.dt_s))
         self._ewma_var = float(calibration.sigma_bps_per_sqrt_s**2) * self.dt_s
-        self._ewma_ofi = 0.0
-        self._ewma_ret = 0.0
-        self._init = False
 
     def reset(self, symbol: str, tick_size: float) -> None:
+        super().reset(symbol, tick_size)
         self._ewma_var = float(self.cal.sigma_bps_per_sqrt_s**2) * self.dt_s
-        self._ewma_ofi = 0.0
-        self._ewma_ret = 0.0
-        self._init = False
 
     def on_step(
         self, snapshot: MarketSnapshot, feedback: PrivateExecutionFeedback
@@ -304,17 +295,9 @@ class AdaptiveEWMACarteaJaimungalStrategy:
             self._ewma_var = max(
                 sq, float(self.cal.sigma_bps_per_sqrt_s**2) * self.dt_s
             )
-            self._ewma_ofi = snapshot.vol_imbalance
-            self._ewma_ret = snapshot.mid_ret_bps
-            self._init = True
         else:
             self._ewma_var = self._a10 * sq + (1.0 - self._a10) * self._ewma_var
-            self._ewma_ofi = (
-                self._a5 * snapshot.vol_imbalance + (1.0 - self._a5) * self._ewma_ofi
-            )
-            self._ewma_ret = (
-                self._a3 * snapshot.mid_ret_bps + (1.0 - self._a3) * self._ewma_ret
-            )
+        alpha_bps = self._update_alpha_state(snapshot)
 
         sig_g = self.cal.sigma_bps_per_sqrt_s
         sigma_raw = math.sqrt(max(self._ewma_var, 1e-6) / self.dt_s)
@@ -328,12 +311,6 @@ class AdaptiveEWMACarteaJaimungalStrategy:
         hs = min(
             max(base_hs + p.as_weight * as_t, p.min_half_spread_bps),
             p.max_half_spread_bps,
-        )
-        alpha_bps = self.cal.predict_alpha_bps(
-            snapshot.l1_imbalance,
-            snapshot.microprice_skew_bps,
-            self._ewma_ofi,
-            self._ewma_ret,
         )
         res_shift = (
             p.alpha_weight * alpha_bps
@@ -432,8 +409,6 @@ class BayesianHMMCarteaJaimungalStrategy:
             max(0.75 * snapshot.l1_imbalance + 0.25 * snapshot.vol_imbalance, -1.0),
             1.0,
         )
-        hs_bid = hs_base
-        hs_ask = hs_base
 
         q = snapshot.inventory_clips
         res_shift = (
@@ -473,8 +448,8 @@ class BayesianHMMCarteaJaimungalStrategy:
         return _build_quotes_from_reservation(
             snapshot,
             res_shift,
-            hs_bid,
-            hs_ask,
+            hs_base,
+            hs_base,
             allow_bid=allow_bid,
             allow_ask=allow_ask,
             taker_clips=taker_clips,
@@ -500,23 +475,22 @@ def build_strategy_ladder(
     ``m2_calibration`` differs from ``calibration`` only in the likelihood of
     private fills and markouts (see ``fit_private_likelihood``).
     """
-    p = params or StrategyParams()
     return [
         StaticTouchStrategy(offset_bps=0.0),
-        AvellanedaStoikovStrategy(calibration, params=p),
-        StaticCarteaJaimungalStrategy(calibration, params=p, dt_s=dt_s),
-        AdaptiveEWMACarteaJaimungalStrategy(calibration, params=p, dt_s=dt_s),
+        AvellanedaStoikovStrategy(calibration, params=params),
+        StaticCarteaJaimungalStrategy(calibration, params=params, dt_s=dt_s),
+        AdaptiveEWMACarteaJaimungalStrategy(calibration, params=params, dt_s=dt_s),
         BayesianHMMCarteaJaimungalStrategy(
             calibration,
             use_private_feedback=False,
-            params=p,
+            params=params,
             dt_s=dt_s,
             record_beliefs=record_hmm_beliefs,
         ),
         BayesianHMMCarteaJaimungalStrategy(
             m2_calibration or calibration,
             use_private_feedback=True,
-            params=p,
+            params=params,
             dt_s=dt_s,
             record_beliefs=record_hmm_beliefs,
         ),
@@ -554,32 +528,26 @@ class LeadLagHMMCarteaJaimungalStrategy:
         params: StrategyParams | None = None,
         alpha_params: AlphaStrategyParams | None = None,
         dt_s: float = 1.0,
-        record_beliefs: bool = False,
     ) -> None:
         self.cal = calibration
         self.signals = signals
         self.params = params or StrategyParams()
         self.alpha_params = alpha_params or AlphaStrategyParams()
         self.dt_s = float(dt_s)
-        self.record_beliefs = bool(record_beliefs)
         self.filter = OnlineToxicityFilter(
             calibration.hmm,
             dt_s=self.dt_s,
             use_private_feedback=False,
         )
-        self.belief_history: list[np.ndarray] = []
 
     def reset(self, symbol: str, tick_size: float) -> None:
         self.filter.reset()
-        self.belief_history = []
 
-    def on_step(
+    def _market_state(
         self, snapshot: MarketSnapshot, feedback: PrivateExecutionFeedback
-    ) -> QuoteAction:
-        belief = self.filter.update(snapshot, feedback)
-        if self.record_beliefs:
-            self.belief_history.append(belief.copy())
-
+    ) -> tuple[float, float, float, float, float]:
+        """Advance the filter; return P(toxic), sigma, gamma, half-spread and vol scale."""
+        self.filter.update(snapshot, feedback)
         k = snapshot.step
         if k >= len(self.signals.decision_ts) or (
             int(self.signals.decision_ts[k]) != snapshot.ts_ms
@@ -611,9 +579,18 @@ class LeadLagHMMCarteaJaimungalStrategy:
             max(base_hs + p.as_weight * as_t, p.min_half_spread_bps),
             p.max_half_spread_bps,
         )
+        vol_scale = min(max(vol_ratio, ap.vol_scale_min), ap.vol_scale_max)
+        return p_toxic, sigma_t, gamma_t, hs_base, vol_scale
+
+    def on_step(
+        self, snapshot: MarketSnapshot, feedback: PrivateExecutionFeedback
+    ) -> QuoteAction:
+        p_toxic, sigma_t, gamma_t, hs_base, vol_scale = self._market_state(snapshot, feedback)
+        k = snapshot.step
+        p = self.params
+        ap = self.alpha_params
 
         alpha_bps = float(self.signals.alpha_bps[k])
-        vol_scale = min(max(vol_ratio, ap.vol_scale_min), ap.vol_scale_max)
         pred_dir = float(self.signals.directional_sweep_score[k])
 
         q = snapshot.inventory_clips
@@ -648,76 +625,18 @@ class LeadLagHMMCarteaJaimungalStrategy:
         )
 
 
-class AsymSkewLeadLagHMMStrategy:
+class AsymSkewLeadLagHMMStrategy(LeadLagHMMCarteaJaimungalStrategy):
     """M4: M3 + asymmetric one-sided toxic skew, directional pull-back & burst defense."""
 
     name = "M4_AsymSkewLeadLagHMM_CJ"
 
-    def __init__(
-        self,
-        calibration: MarketCalibration,
-        signals: DayAlphaSignals,
-        *,
-        params: StrategyParams | None = None,
-        alpha_params: AlphaStrategyParams | None = None,
-        dt_s: float = 1.0,
-        record_beliefs: bool = False,
-    ) -> None:
-        self.cal = calibration
-        self.signals = signals
-        self.params = params or StrategyParams()
-        self.alpha_params = alpha_params or AlphaStrategyParams()
-        self.dt_s = float(dt_s)
-        self.record_beliefs = bool(record_beliefs)
-        self.filter = OnlineToxicityFilter(
-            calibration.hmm,
-            dt_s=self.dt_s,
-            use_private_feedback=False,
-        )
-        self.belief_history: list[np.ndarray] = []
-
-    def reset(self, symbol: str, tick_size: float) -> None:
-        self.filter.reset()
-        self.belief_history = []
-
     def on_step(
         self, snapshot: MarketSnapshot, feedback: PrivateExecutionFeedback
     ) -> QuoteAction:
-        belief = self.filter.update(snapshot, feedback)
-        if self.record_beliefs:
-            self.belief_history.append(belief.copy())
-
+        p_toxic, sigma_t, gamma_t, hs_base, vol_scale = self._market_state(snapshot, feedback)
         k = snapshot.step
-        if k >= len(self.signals.decision_ts) or (
-            int(self.signals.decision_ts[k]) != snapshot.ts_ms
-        ):
-            raise ValueError(
-                f"DayAlphaSignals timestamp mismatch at step {k}: "
-                f"snapshot={snapshot.ts_ms}"
-            )
-
         p = self.params
         ap = self.alpha_params
-        flt = self.filter
-        p_toxic = flt.toxic_prob
-
-        sig_g = self.cal.sigma_bps_per_sqrt_s
-        sigma_hmm = flt.expected_sigma_bps
-        sigma_loc = min(max(flt.sigma_10s_bps, 0.25 * sig_g), 4.0 * sig_g)
-        sigma_t = max(sigma_hmm, sigma_loc)
-        vol_ratio = sigma_t / max(sig_g, 1e-3)
-        kappa_t = min(max(self.cal.kappa_per_bps / vol_ratio, 0.08), 3.0)
-        as_t = max(
-            flt.expected_adverse_selection_bps,
-            self.cal.static_adverse_selection_bps * vol_ratio,
-        )
-
-        gamma_t = p.gamma * (1.0 + 0.35 * p.toxic_gamma_mult * p_toxic)
-        base_hs = _glft_half_spread_bps(gamma_t, sigma_t, kappa_t, p.tau_eff_s)
-        hs_base = min(
-            max(base_hs + p.as_weight * as_t, p.min_half_spread_bps),
-            p.max_half_spread_bps,
-        )
 
         alpha_bps = float(self.signals.alpha_bps[k])
         alpha_z = float(self.signals.alpha_z[k])
@@ -727,7 +646,6 @@ class AsymSkewLeadLagHMMStrategy:
             0.75 * float(self.signals.btc_burst_z[k]),
         )
         burst_excess = max(0.0, burst_z - ap.burst_z_threshold)
-        vol_scale = min(max(vol_ratio, ap.vol_scale_min), ap.vol_scale_max)
         q = snapshot.inventory_clips
 
         # Asymmetric one-sided toxic widening: widen ONLY the exposed side while
@@ -803,7 +721,6 @@ def build_extended_strategy_ladder(
     params: StrategyParams | None = None,
     alpha_params: AlphaStrategyParams | None = None,
     dt_s: float = 1.0,
-    record_hmm_beliefs: bool = False,
     m2_calibration: MarketCalibration | None = None,
 ) -> list[
     StaticTouchStrategy
@@ -815,33 +732,22 @@ def build_extended_strategy_ladder(
     | AsymSkewLeadLagHMMStrategy
 ]:
     """Instantiate the full 8-strategy ladder (B0..M2 plus M3 and M4)."""
-    p = params or StrategyParams()
-    ap = alpha_params or AlphaStrategyParams()
-    base = list(
-        build_strategy_ladder(
-            calibration,
-            params=p,
-            dt_s=dt_s,
-            record_hmm_beliefs=record_hmm_beliefs,
-            m2_calibration=m2_calibration,
-        )
-    )
     return [
-        *base,
+        *build_strategy_ladder(
+            calibration, params=params, dt_s=dt_s, m2_calibration=m2_calibration
+        ),
         LeadLagHMMCarteaJaimungalStrategy(
             calibration,
             signals,
-            params=p,
-            alpha_params=ap,
+            params=params,
+            alpha_params=alpha_params,
             dt_s=dt_s,
-            record_beliefs=record_hmm_beliefs,
         ),
         AsymSkewLeadLagHMMStrategy(
             calibration,
             signals,
-            params=p,
-            alpha_params=ap,
+            params=params,
+            alpha_params=alpha_params,
             dt_s=dt_s,
-            record_beliefs=record_hmm_beliefs,
         ),
     ]

@@ -18,11 +18,6 @@ from scipy.special import expit, log_ndtr, logit, ndtr, ndtri, roots_hermitenorm
 from .model import ACTIONS, CP, CT, DEPTH, H, SIGMA, fill_probability
 
 
-_H = H
-_DEPTH = DEPTH
-_CP = CP
-_CT = CT
-_SIGMA = SIGMA
 _LIQ = H + CT
 _ACTIONS = tuple((int(b), int(a)) for b, a in ACTIONS)
 _SQRT_TWO_PI = math.sqrt(2 * math.pi)
@@ -78,7 +73,7 @@ def side_information(theta: float, depth: int) -> tuple[float, float]:
         raise ValueError("depth must be 0 or 1")
     if theta == 0:
         return 0.0, 0.0
-    a = ndtri(expit(-.3 - .7 * depth))
+    a = ndtri(fill_probability(0, 1, depth))
     scale = math.sqrt(1 - theta * theta)
 
     def integrand(z):
@@ -97,8 +92,8 @@ def joint_fill_probability(theta: float, bid_depth: int, ask_depth: int) -> tupl
     _theta_check(theta)
     if bid_depth not in (0, 1) or ask_depth not in (0, 1):
         raise ValueError("Both submitted depths must be 0 or 1")
-    ab = ndtri(expit(-.3 - .7 * bid_depth))
-    aa = ndtri(expit(-.3 - .7 * ask_depth))
+    ab = ndtri(fill_probability(0, 1, bid_depth))
+    aa = ndtri(fill_probability(0, -1, ask_depth))
     scale = math.sqrt(1 - theta * theta)
     return _integrate(lambda z: _phi(z) * ndtr((ab - theta * z) / scale) * ndtr((aa + theta * z) / scale))
 
@@ -106,7 +101,7 @@ def joint_fill_probability(theta: float, bid_depth: int, ask_depth: int) -> tupl
 def action_table(theta: float = .35) -> list[dict]:
     """All eleven actions with exact-formula rewards and numerical KL integrals."""
     _theta_check(theta)
-    p = [float(expit(-.3 - .7 * k)) for k in (0, 1)]
+    p = [float(fill_probability(0, 1, k)) for k in (0, 1)]
     density = [_phi(float(ndtri(v))) for v in p]
     information = [side_information(theta, k)[0] for k in (0, 1)]
     rows = []
@@ -115,8 +110,8 @@ def action_table(theta: float = .35) -> list[dict]:
         sides = sum(k >= 0 for k in depths)
         both = joint_fill_probability(theta, bid, ask)[0] if action < 9 and bid >= 0 and ask >= 0 else 0.0
         liquidation_units = sum(p[k] for k in depths if k >= 0) - 2 * both
-        spread_net_fees = sum((_H + k * _DEPTH - _CP) * p[k] for k in depths if k >= 0)
-        selection_magnitude = _SIGMA * theta * sum(density[k] for k in depths if k >= 0)
+        spread_net_fees = sum((H + k * DEPTH - CP) * p[k] for k in depths if k >= 0)
+        selection_magnitude = SIGMA * theta * sum(density[k] for k in depths if k >= 0)
         kl = sum(information[k] for k in depths if k >= 0)
         if action >= 9:
             bad_reward = good_reward = -2 * _LIQ
@@ -158,7 +153,7 @@ def feedback_affinity(theta: float, action: int = 8) -> tuple[float, float]:
         for side, depth in zip((1, -1), depths):
             if depth < 0:
                 continue
-            a = ndtri(expit(-.3 - .7 * depth))
+            a = ndtri(fill_probability(0, side, depth))
             v0, v1 = (a - theta * side * z) / scale, (a + theta * side * z) / scale
             log_affinity += float(
                 np.logaddexp(
@@ -180,9 +175,9 @@ def reduction_constants(theta: float = .35, delta: float = .05) -> dict:
     _theta_check(theta)
     if theta == 0 or not 0 < delta < .5:
         raise ValueError("Need theta>0 and 0<delta<1/2 for identification")
-    p = [float(expit(-.3 - .7 * k)) for k in (0, 1)]
+    p = [float(fill_probability(0, 1, k)) for k in (0, 1)]
     thresholds = [float(ndtri(v)) for v in p]
-    side_costs = [_SIGMA * theta * _phi(thresholds[k]) - (_H + k * _DEPTH - _CP) * p[k] for k in (0, 1)]
+    side_costs = [SIGMA * theta * _phi(thresholds[k]) - (H + k * DEPTH - CP) * p[k] for k in (0, 1)]
     minimum_cost = min(side_costs)
     if minimum_cost <= 0:
         raise ValueError("This theta does not satisfy the strictly costly-feedback assumption")
@@ -471,7 +466,7 @@ def simulate_identification(
     rows = action_table(theta)
     quote_row = rows[8]
     child_seeds = np.random.SeedSequence(seed).spawn(2)
-    threshold = ndtri(expit(-1.0))
+    threshold = ndtri(fill_probability(0, 1, 1))
     scale = math.sqrt(1 - theta * theta)
     for regime, sequence in zip((1, -1), child_seeds):
         rng = np.random.default_rng(sequence)
@@ -491,7 +486,7 @@ def simulate_identification(
             lm = conditional_log_likelihood(theta, -1, 0, z, (1, 1), (fb, fa))
             llr[selected] += lp - lm
             dq = fb - fa
-            pnl[selected] += (fb + fa) * (.05 - .001) + dq * .30 * z - np.abs(dq) * _LIQ
+            pnl[selected] += (fb + fa) * (H + DEPTH - CP) + dq * SIGMA * z - np.abs(dq) * _LIQ
             counts[selected] += 1
             stopped |= np.abs(llr) >= boundary
         wrong = llr < 0 if regime == 1 else llr >= 0

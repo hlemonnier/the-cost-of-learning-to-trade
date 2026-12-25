@@ -340,8 +340,6 @@ class PilotData:
         """Return detached read-only arrays, suitable for np.savez_compressed."""
         return {field.name: _frozen_array(getattr(self, field.name)) for field in fields(self)}
 
-    to_dict = as_dict
-
 
 def generate_uniform_pilot(*, episodes=100, horizon=300, theta, kappa, seed, policy_seed, qmax=5,
                            regime_mode="symmetric"):

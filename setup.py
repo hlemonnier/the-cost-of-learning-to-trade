@@ -39,12 +39,6 @@ class _OptionalBuildExt(build_ext):
     def build_extensions(self) -> None:
         is_msvc = self.compiler.compiler_type == "msvc"
         flags = _MSVC_CXX_FLAGS if is_msvc else _POSIX_CXX_FLAGS
-        if not is_msvc and hasattr(self.compiler, "compiler_so"):
-            self.compiler.compiler_so = [
-                arg
-                for arg in self.compiler.compiler_so
-                if arg != "-Wstrict-prototypes"
-            ]
         # Some macOS Python builds export a relative search path from the
         # CPython source tree. It is valid there but absent in wheel builds.
         if sys.platform == "darwin" and not os.path.isdir("Modules/_hacl"):

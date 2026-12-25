@@ -87,8 +87,6 @@ def fit_private_likelihood(
     Regimes M1 hardly visits keep their previous values. Everything M1 and the
     baselines use is left untouched.
     """
-    if not train_indices:
-        raise ValueError("fit_private_likelihood requires >= 1 train index")
     dt_s = train_indices[0].decision_interval_ms / 1_000.0
     cfg = ReplayConfig(
         decision_interval_ms=train_indices[0].decision_interval_ms,

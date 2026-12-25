@@ -22,7 +22,6 @@ from scipy import stats
 ROOT = Path(__file__).resolve().parents[2]
 REPO = ROOT.parents[1] / "microstructure-alpha-lab"
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from census import census  # noqa: E402
 
 import battery  # noqa: E402
@@ -30,7 +29,6 @@ import battery  # noqa: E402
 PRIMARY = ("timed_hybrid", "taker_1.0_maker_+0.0")
 FIRST_VERSION, CURRENT = "251bf58", "38d4672"
 PUBLISHED = ("2023-08-03", "2024-03-21")  # First day of the two published windows.
-LAGS = 4  # Newey-West lag of the published test, from its 145 hours.
 FloatArray = NDArray[np.float64]
 
 

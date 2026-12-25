@@ -140,11 +140,6 @@ class GridFit:
         result.setflags(write=False)
         return result
 
-    def as_dict(self):
-        return {field.name: np.array(getattr(self, field.name), copy=True) for field in fields(self)}
-
-    to_dict = as_dict
-
 
 def fit_grid_posterior(pilot, candidate_theta, candidate_kappa, prior_log_weights=None, *, regime_mode="symmetric"):
     """Fit all pilot episodes exactly within the declared finite model family.

@@ -23,17 +23,5 @@ data/
 *.part-*
 outputs/reproduction/
 outputs/control_cache/
-outputs/reference/
-outputs/verification/
 outputs/full/pilots/
 outputs/**/batches/
-
-# LaTeX build intermediates
-*.aux
-*.bbl
-*.blg
-*.fls
-*.fdb_latexmk
-*.out
-*.synctex.gz
-*.toc

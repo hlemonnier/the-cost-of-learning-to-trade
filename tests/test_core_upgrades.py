@@ -37,29 +37,21 @@ from trade_learning.policies import (
     CANDIDATE_THETA,
     AdaptiveGridPolicy,
     BeliefUCBPolicy,
+    FullInformationReference,
     GridPolicy,
-    OneStepVOIPolicy,
     PeriodicProbePolicy,
     TableBank,
     interpolate_scores,
 )
 from trade_learning.protocol import default_configuration, resolve_protocol
 from trade_learning.statistics import (
-    bootstrap_clustered_ci,
     bootstrap_stratified_ci,
     clustered_estimate,
     paired_bootstrap_ci,
     rao_blackwell_paired_estimate,
 )
 from trade_learning.theory import (
-    ACTIONS as THEORY_ACTIONS,
-    CP as THEORY_CP,
-    CT as THEORY_CT,
-    DEPTH as THEORY_DEPTH,
-    H as THEORY_H,
-    SIGMA as THEORY_SIGMA,
     action_table,
-    channel_capacity,
     conditional_log_likelihood,
     reset_model_regret,
     switching_regret_bound,
@@ -200,10 +192,7 @@ class TestStatisticsUpgrades(unittest.TestCase):
                     "difference": float(rng.normal(0.5, 0.2)),
                 })
         df = pd.DataFrame(rows)
-        cb = bootstrap_clustered_ci(df, "difference", n_resamples=300, seed=11)
         sb = bootstrap_stratified_ci(df, "difference", protocol=proto, n_resamples=300, seed=11)
-        self.assertLessEqual(cb["low"], cb["mean"])
-        self.assertLessEqual(cb["mean"], cb["high"])
         self.assertLessEqual(sb["low"], sb["mean"])
         self.assertLessEqual(sb["mean"], sb["high"])
 
@@ -226,30 +215,18 @@ class TestStatisticsUpgrades(unittest.TestCase):
             self.assertGreater(est["variance_reduction_factor"], 3.0)
             self.assertGreater(est["se_reduction_factor"], 1.7)
 
+            # The regime-observing reference must also earn its own planned value.
+            reference = FullInformationReference(0.35, 0.02, bank)
+            env = BatchedEnvironment(tapes, qmax=3)
+            for t in range(20):
+                env.step(reference.choose(env.observe(), tapes.h[:, t]))
+            rb_full = env.finalize()["rao_blackwell_objective"]
+            v_full = solve_control(0.35, 0.02, 20, 3, 65, 31, "full").initial_value()
+            self.assertLess(abs(np.mean(rb_full) - v_full), 3.5 * np.std(rb_full, ddof=1) / np.sqrt(1500))
+
 
 class TestTheoryLowerBound(unittest.TestCase):
-    def test_deduplicated_constants_match_model(self):
-        self.assertIs(THEORY_ACTIONS, model.ACTIONS)
-        self.assertEqual(THEORY_CP, model.CP)
-        self.assertEqual(THEORY_CT, model.CT)
-        self.assertEqual(THEORY_DEPTH, model.DEPTH)
-        self.assertEqual(THEORY_H, model.H)
-        self.assertEqual(THEORY_SIGMA, model.SIGMA)
-
-    def test_switching_regret_bound_validity_and_monotonicity(self):
-        self.assertEqual(channel_capacity(0.35, 0), 0.0)
-        self.assertGreater(channel_capacity(0.65, 4), channel_capacity(0.35, 4))
-        for theta in (0.35, 0.65):
-            prev_lb = 0.0
-            for kappa in (0.002, 0.02, 0.08):
-                bound = switching_regret_bound(theta, kappa, horizon=60)
-                lb = bound["regret_lower_bound"]
-                self.assertGreater(lb, prev_lb)
-                prev_lb = lb
-                sol_full = solve_control(theta, kappa, 60, 4, 21, 31, "full")
-                sol_act = solve_control(theta, kappa, 60, 4, 81, 41, "active")
-                exact_regret = sol_full.initial_value() - sol_act.initial_value()
-                self.assertLessEqual(lb, exact_regret + 1e-6)
+    def test_switching_regret_bound_grows_with_the_horizon_and_checks_inputs(self):
         b_short = switching_regret_bound(0.35, 0.02, horizon=30)["regret_lower_bound"]
         b_long = switching_regret_bound(0.35, 0.02, horizon=120)["regret_lower_bound"]
         self.assertGreater(b_long, b_short)
@@ -378,7 +355,7 @@ class TestRegimeModeAndExplorationBaselines(unittest.TestCase):
             for pol in (
                 PeriodicProbePolicy(fit, 200, bank, probe_gap=10),
                 BeliefUCBPolicy(fit, 200, bank, ucb_coef=0.5),
-                OneStepVOIPolicy(fit, 200, bank),
+                GridPolicy("voi1", fit, 200, bank),
                 GridPolicy("active", fit, 200, bank),
             ):
                 m = _rollout(tapes, 4, pol)

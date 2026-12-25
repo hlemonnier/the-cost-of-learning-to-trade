@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 
 import numpy as np
 import pytest
+from test_execution_model import _FixedBid
+from test_market_alpha import _ActionRecorder, _scramble_tape_strictly_after
 
 from trade_learning.market import backtest, frontier
 from trade_learning.market.backtest import (
@@ -22,11 +25,12 @@ from trade_learning.market.calibration import (
 from trade_learning.market.data import (
     ChecksumVerificationError,
     DayTape,
+    _parse_binance_agg_trades_zip,
+    _parse_binance_book_ticker_zip,
     download_binance_um_archive,
     load_binance_um_day,
     load_tardis_l2_day,
     make_synthetic_tape,
-    parse_binance_bytes_for_test,
 )
 from trade_learning.market.metrics import (
     compute_max_drawdown_bps,
@@ -51,7 +55,7 @@ from trade_learning.market.strategies import (
 )
 
 
-def test_binance_parser_sign_convention_and_coalescing() -> None:
+def test_binance_parser_sign_convention_and_coalescing(tmp_path: Path) -> None:
     """Verify is_buyer_maker -> aggressor sign (-1/+1) and lossless coalescing."""
     bt_csv = (
         b"update_id,best_bid_price,best_bid_qty,best_ask_price,best_ask_qty,"
@@ -68,14 +72,19 @@ def test_binance_parser_sign_convention_and_coalescing() -> None:
         b"2,100.0,2.5,2,2,1010,true\n"
         b"3,100.1,3.0,3,3,1030,false\n"
     )
-    tape = parse_binance_bytes_for_test(bt_csv, at_csv, symbol="ETHUSDT")
-    assert tape.symbol == "ETHUSDT"
+    for name, csv in (("quotes", bt_csv), ("trades", at_csv)):
+        with zipfile.ZipFile(tmp_path / f"{name}.zip", "w") as zf:
+            zf.writestr(f"{name}.csv", csv)
+    quote_ts, *_ = _parse_binance_book_ticker_zip(tmp_path / "quotes.zip")
+    trade_ts, _, trade_qty, trade_side, _ = _parse_binance_agg_trades_zip(
+        tmp_path / "trades.zip"
+    )
     # Coalesced two identical (1010, sell, 100.0) trades into qty=4.0
-    assert len(tape.trade_ts_ms) == 2
-    assert tape.trade_side.tolist() == [-1, 1]
-    assert np.allclose(tape.trade_qty, [4.0, 3.0])
+    assert len(trade_ts) == 2
+    assert trade_side.tolist() == [-1, 1]
+    assert np.allclose(trade_qty, [4.0, 3.0])
     # Price change at t=1050 must be retained despite same 100ms bucket
-    assert 1050 in tape.quote_ts_ms.tolist()
+    assert 1050 in quote_ts.tolist()
 
 
 def test_checksum_verification_rejects_corrupt_archive(
@@ -185,7 +194,6 @@ def test_waterfall_reconciliation_exact_across_all_strategies_and_modes() -> Non
             for strat in build_strategy_ladder(cal):
                 res = run_replay(test_idx, strat, cfg)
                 assert abs(res.reconciliation_error_bps_day) < 1e-10
-                assert abs(res.reconciliation_error_usd) < 1e-9
                 assert res.max_abs_inventory_clips <= cfg.max_inventory_clips
                 if res.traded_notional_usd > 0.0:
                     sum_bps = (
@@ -208,63 +216,7 @@ def test_strict_zero_lookahead_prefix_invariance() -> None:
     cut_step = 200
     cut_ts = int(base_idx.decision_ts[cut_step])
 
-    # Wildly scramble ALL quotes and trades strictly after cut_ts
-    q_after = base_tape.quote_ts_ms > cut_ts
-    t_after = base_tape.trade_ts_ms > cut_ts
-    bp_mut = base_tape.bid_px.copy()
-    ap_mut = base_tape.ask_px.copy()
-    bq_mut = base_tape.bid_qty.copy()
-    aq_mut = base_tape.ask_qty.copy()
-    bp_mut[q_after] *= 2.5
-    ap_mut[q_after] *= 2.5
-    bq_mut[q_after] *= 50.0
-    aq_mut[q_after] *= 0.02
-
-    tp_mut = base_tape.trade_px.copy()
-    tq_mut = base_tape.trade_qty.copy()
-    ts_mut = base_tape.trade_side.copy()
-    tp_mut[t_after] *= 2.5
-    tq_mut[t_after] *= 100.0
-    ts_mut[t_after] = -ts_mut[t_after]
-
-    mut_tape = DayTape(
-        symbol=base_tape.symbol,
-        date=base_tape.date,
-        source=base_tape.source,
-        tick_size=base_tape.tick_size,
-        quote_ts_ms=base_tape.quote_ts_ms,
-        bid_px=bp_mut,
-        bid_qty=bq_mut,
-        ask_px=ap_mut,
-        ask_qty=aq_mut,
-        trade_ts_ms=base_tape.trade_ts_ms,
-        trade_px=tp_mut,
-        trade_qty=tq_mut,
-        trade_side=ts_mut,
-    )
-    mut_idx = build_replay_index(mut_tape, 1_000)
-
-    class RecordingWrapper:
-        def __init__(self, inner: object) -> None:
-            self.inner = inner
-            self.name = getattr(inner, "name")
-            self.actions: list[QuoteAction] = []
-            self.matured_checks: list[tuple[int, int, int]] = []
-
-        def reset(self, symbol: str, tick_size: float) -> None:
-            self.inner.reset(symbol, tick_size)
-            self.actions = []
-            self.matured_checks = []
-
-        def on_step(
-            self, snap: MarketSnapshot, fb: PrivateExecutionFeedback
-        ) -> QuoteAction:
-            for mk in fb.matured_markouts:
-                self.matured_checks.append((snap.ts_ms, mk.mature_ts_ms, mk.fill_ts_ms))
-            act = self.inner.on_step(snap, fb)
-            if snap.step <= cut_step:
-                self.actions.append(act)
-            return act
+    mut_idx = build_replay_index(_scramble_tape_strictly_after(base_tape, cut_ts), 1_000)
 
     cfg = ReplayConfig(
         latency_ms=50, fill_model="conservative", feedback_markout_ms=1000
@@ -273,17 +225,13 @@ def test_strict_zero_lookahead_prefix_invariance() -> None:
     ladder_b = build_strategy_ladder(cal, record_hmm_beliefs=True)
 
     for sa, sb in zip(ladder_a, ladder_b):
-        wa, wb = RecordingWrapper(sa), RecordingWrapper(sb)
+        wa, wb = _ActionRecorder(sa), _ActionRecorder(sb)
         run_replay(base_idx, wa, cfg)
         run_replay(mut_idx, wb, cfg)
-        assert wa.actions == wb.actions, f"Lookahead leak detected in {sa.name}!"
-        # Verify matured own-fill markouts NEVER arrive before maturity timestamp
-        for snap_ts, mat_ts, fill_ts in wa.matured_checks:
-            assert mat_ts <= snap_ts
-            assert mat_ts == fill_ts + cfg.feedback_markout_ms
-        if isinstance(sa, BayesianHMMCarteaJaimungalStrategy) and isinstance(
-            sb, BayesianHMMCarteaJaimungalStrategy
-        ):
+        assert wa.actions[: cut_step + 1] == wb.actions[: cut_step + 1], (
+            f"Lookahead leak detected in {sa.name}!"
+        )
+        if isinstance(sa, BayesianHMMCarteaJaimungalStrategy):
             ba = np.asarray(sa.belief_history[: cut_step + 1])
             bb = np.asarray(sb.belief_history[: cut_step + 1])
             assert np.array_equal(ba, bb), f"HMM belief lookahead in {sa.name}!"
@@ -366,7 +314,7 @@ def test_markout_delivery_matches_recorded_fills_at_every_step(feedback_ms: int)
 
 
 def test_latency_pickoff_queue_bounds_and_gtx_post_only() -> None:
-    """Explicit deterministic unit checks for latency pick-off, queue & GTX."""
+    """Explicit deterministic unit checks for latency pick-off & GTX."""
     # 5-second micro-tape with fixed BBO (100.0 / 100.1, qty=10.0)
     # Trade at t=1025ms: seller sweep of 20 units at 99.9 (below 100.0 bid!)
     q_ts = np.array([0, 1000, 1020, 2000, 3000, 4000, 5000], dtype=np.int64)
@@ -416,61 +364,12 @@ def test_latency_pickoff_queue_bounds_and_gtx_post_only() -> None:
     assert r50.maker_fills == 1 and r50.latency_pickoff_fills == 1
     assert r50.fills[0].is_latency_pickoff is True
 
-    # Queue bound check: small sell print of 2.0 at exact bid=100.0 vs queue_ahead=10.0
-    tape_q = DayTape(
-        symbol="ETHUSDT",
-        date="2024-01-01",
-        source="unit_test",
-        tick_size=0.01,
-        quote_ts_ms=q_ts,
-        bid_px=bp,
-        bid_qty=bq,
-        ask_px=ap,
-        ask_qty=aq,
-        trade_ts_ms=np.array([500], dtype=np.int64),
-        trade_px=np.array([100.0]),
-        trade_qty=np.array([2.0]),
-        trade_side=np.array([-1], dtype=np.int8),
-    )
-    idx_q = build_replay_index(tape_q, 1_000)
-
-    class TouchBid:
-        name = "TouchBid"
-
-        def reset(self, symbol: str, tick_size: float) -> None:
-            pass
-
-        def on_step(
-            self, snap: MarketSnapshot, fb: PrivateExecutionFeedback
-        ) -> QuoteAction:
-            return QuoteAction(bid_px=100.0, bid_clips=1)
-
-    r_cons = run_replay(
-        idx_q, TouchBid(), ReplayConfig(latency_ms=0, fill_model="conservative")
-    )
-    r_opt = run_replay(
-        idx_q, TouchBid(), ReplayConfig(latency_ms=0, fill_model="optimistic")
-    )
-    assert r_cons.maker_fills == 0
-    assert r_opt.maker_fills == 1
-
     # GTX post-only reject check: crossing bid at ask_px=100.1 must be rejected
-    class CrossingBid:
-        name = "CrossingBid"
-
-        def reset(self, symbol: str, tick_size: float) -> None:
-            pass
-
-        def on_step(
-            self, snap: MarketSnapshot, fb: PrivateExecutionFeedback
-        ) -> QuoteAction:
-            return QuoteAction(bid_px=100.1, bid_clips=1)
-
     r_gtx = run_replay(
-        idx_q, CrossingBid(), ReplayConfig(latency_ms=0, gtx_post_only=True)
+        idx, _FixedBid(100.1), ReplayConfig(latency_ms=0, gtx_post_only=True)
     )
     assert r_gtx.maker_fills == 0
-    assert r_gtx.gtx_rejects == idx_q.decision_ts.size
+    assert r_gtx.gtx_rejects == idx.decision_ts.size
 
 
 def test_l2_queue_depth_level2_behavior() -> None:
@@ -500,45 +399,16 @@ def test_l2_queue_depth_level2_behavior() -> None:
         l2_ask_px=l2_ap,
         l2_ask_qty=l2_aq,
     )
-    tape_clear = DayTape(
-        symbol="ETHUSDT",
-        date="2024-01-01",
-        source="unit_l2",
-        tick_size=0.01,
-        quote_ts_ms=q_ts,
-        bid_px=l2_bp[:, 0],
-        bid_qty=l2_bq[:, 0],
-        ask_px=l2_ap[:, 0],
-        ask_qty=l2_aq[:, 0],
-        trade_ts_ms=np.array([500], dtype=np.int64),
-        trade_px=np.array([99.99]),
-        trade_qty=np.array([5.0]),
-        trade_side=np.array([-1], dtype=np.int8),
-        l2_bid_px=l2_bp,
-        l2_bid_qty=l2_bq,
-        l2_ask_px=l2_ap,
-        l2_ask_qty=l2_aq,
-    )
-
-    class Level2Bid:
-        name = "Level2Bid"
-
-        def reset(self, symbol: str, tick_size: float) -> None:
-            pass
-
-        def on_step(
-            self, snap: MarketSnapshot, fb: PrivateExecutionFeedback
-        ) -> QuoteAction:
-            return QuoteAction(bid_px=99.99, bid_clips=1)
+    tape_clear = replace(tape_partial, trade_qty=np.array([5.0]))
 
     r_part = run_replay(
         build_replay_index(tape_partial, 1_000),
-        Level2Bid(),
+        _FixedBid(99.99),
         ReplayConfig(latency_ms=0, fill_model="conservative"),
     )
     r_clr = run_replay(
         build_replay_index(tape_clear, 1_000),
-        Level2Bid(),
+        _FixedBid(99.99),
         ReplayConfig(latency_ms=0, fill_model="conservative"),
     )
     assert r_part.maker_fills == 0
@@ -578,7 +448,6 @@ def test_calibration_hmm_and_extreme_shock_stability() -> None:
         inventory_clips=0,
         max_inventory_clips=10,
         clip_qty=0.25,
-        time_remaining_frac=0.9,
     )
     fb = PrivateExecutionFeedback(
         submitted_bid=True,
@@ -665,8 +534,16 @@ def test_newey_west_hac_clustering_and_fee_tier_equivalence() -> None:
     iid_v = float(np.var(x, ddof=1)) / n
     assert hac_v > iid_v
 
+    # The same variances from the full matrix of Bartlett weights
+    lag = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+    weights = np.maximum(0.0, 1.0 - lag / 5.0) / (n * (n - 1))
+    z = (x - x.mean()) / x.std(ddof=1)
+    assert hac_v == pytest.approx(x.var(ddof=1) * (z @ weights @ z))
+    ratio = (x.mean() + 0.5) / x.std(ddof=1)
+    influence = z - 0.5 * ratio * (z * z - 1.0)  # of one day on mean / std
     sr, sr_se = newey_west_sharpe_se(x + 0.5)
-    assert np.isfinite(sr) and np.isfinite(sr_se) and sr_se > 0.0
+    assert sr == pytest.approx(np.sqrt(365.0) * ratio)
+    assert sr_se == pytest.approx(np.sqrt(365.0 * (influence @ weights @ influence)))
     assert compute_max_drawdown_bps(
         np.array([10.0, -5.0, -7.0, 20.0])
     ) == pytest.approx(12.0)

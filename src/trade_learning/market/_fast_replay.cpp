@@ -12,11 +12,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <deque>
 #include <exception>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -29,37 +29,17 @@ constexpr double kLn2 = 0.693147180559945309417232121458176568;
 constexpr double kPriceEps = 1e-12;
 constexpr double kClipEps = 1e-9;
 
-// ---------------------------------------------------------------------------
-// RAII CPython buffer view (zero-copy direct access to contiguous NumPy arrays)
-// ---------------------------------------------------------------------------
-
-inline char strip_byteorder(const char* fmt) noexcept {
-  if (fmt == nullptr || fmt[0] == '\0') {
-    return '\0';
-  }
-  const char c0 = fmt[0];
-  if (c0 == '@' || c0 == '=' || c0 == '<' || c0 == '>' || c0 == '!') {
-    return fmt[1];
-  }
-  return c0;
-}
-
+// native.py sends bare native formats: 'd' for doubles, one of "bilq" for integers.
 template <typename T>
 [[nodiscard]] inline bool format_matches(const Py_buffer& buf) noexcept {
-  if (buf.itemsize != static_cast<Py_ssize_t>(sizeof(T))) {
+  if (buf.format == nullptr || buf.itemsize != static_cast<Py_ssize_t>(sizeof(T))) {
     return false;
   }
-  const char code = strip_byteorder(buf.format);
+  const std::string_view format = buf.format;
   if constexpr (std::is_same_v<T, double>) {
-    return code == 'd';
-  } else if constexpr (std::is_same_v<T, int64_t>) {
-    return code == 'q' || (code == 'l' && sizeof(long) == 8);
-  } else if constexpr (std::is_same_v<T, int32_t>) {
-    return code == 'i' || (code == 'l' && sizeof(long) == 4);
-  } else if constexpr (std::is_same_v<T, int8_t>) {
-    return code == 'b' || code == '?';
+    return format == "d";
   } else {
-    return false;
+    return format == "b" || format == "i" || format == "l" || format == "q";
   }
 }
 
@@ -72,57 +52,9 @@ class BufferView {
   BufferView(const BufferView&) = delete;
   BufferView& operator=(const BufferView&) = delete;
 
-  BufferView(BufferView&& other) noexcept
-      : buf_(other.buf_), acquired_(other.acquired_) {
-    other.acquired_ = false;
-  }
-
-  BufferView& operator=(BufferView&& other) noexcept {
-    if (this != &other) {
-      release();
-      buf_ = other.buf_;
-      acquired_ = other.acquired_;
-      other.acquired_ = false;
-    }
-    return *this;
-  }
-
   bool acquire_1d(
       PyObject* obj, bool writable, const char* name, int64_t expected_len = -1) {
-    release();
-    const int flags =
-        PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (writable ? PyBUF_WRITABLE : 0);
-    if (PyObject_GetBuffer(obj, &buf_, flags) != 0) {
-      return false;
-    }
-    acquired_ = true;
-    if (buf_.ndim != 1) {
-      PyErr_Format(PyExc_ValueError, "%s must be a 1D contiguous array", name);
-      release();
-      return false;
-    }
-    if (!format_matches<T>(buf_)) {
-      PyErr_Format(
-          PyExc_TypeError,
-          "%s has incompatible dtype (format=%s, itemsize=%zd)",
-          name,
-          buf_.format ? buf_.format : "<null>",
-          buf_.itemsize);
-      release();
-      return false;
-    }
-    const int64_t n = static_cast<int64_t>(buf_.shape[0]);
-    if (expected_len >= 0 && n != expected_len) {
-      PyErr_Format(
-          PyExc_ValueError,
-          "%s length mismatch: expected %lld, got %lld",
-          name,
-          static_cast<long long>(expected_len),
-          static_cast<long long>(n));
-      release();
-      return false;
-    }
-    return true;
+    return acquire(obj, writable, name, 1) && check_dim(name, 0, expected_len);
   }
 
   bool acquire_2d(
@@ -131,51 +63,8 @@ class BufferView {
       const char* name,
       int64_t expected_rows = -1,
       int64_t expected_cols = -1) {
-    release();
-    const int flags =
-        PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (writable ? PyBUF_WRITABLE : 0);
-    if (PyObject_GetBuffer(obj, &buf_, flags) != 0) {
-      return false;
-    }
-    acquired_ = true;
-    if (buf_.ndim != 2) {
-      PyErr_Format(PyExc_ValueError, "%s must be a 2D contiguous array", name);
-      release();
-      return false;
-    }
-    if (!format_matches<T>(buf_)) {
-      PyErr_Format(
-          PyExc_TypeError,
-          "%s has incompatible dtype (format=%s, itemsize=%zd)",
-          name,
-          buf_.format ? buf_.format : "<null>",
-          buf_.itemsize);
-      release();
-      return false;
-    }
-    const int64_t rows = static_cast<int64_t>(buf_.shape[0]);
-    const int64_t cols = static_cast<int64_t>(buf_.shape[1]);
-    if (expected_rows >= 0 && rows != expected_rows) {
-      PyErr_Format(
-          PyExc_ValueError,
-          "%s row count mismatch: expected %lld, got %lld",
-          name,
-          static_cast<long long>(expected_rows),
-          static_cast<long long>(rows));
-      release();
-      return false;
-    }
-    if (expected_cols >= 0 && cols != expected_cols) {
-      PyErr_Format(
-          PyExc_ValueError,
-          "%s col count mismatch: expected %lld, got %lld",
-          name,
-          static_cast<long long>(expected_cols),
-          static_cast<long long>(cols));
-      release();
-      return false;
-    }
-    return true;
+    return acquire(obj, writable, name, 2) && check_dim(name, 0, expected_rows) &&
+           check_dim(name, 1, expected_cols);
   }
 
   void release() noexcept {
@@ -185,7 +74,6 @@ class BufferView {
     }
   }
 
-  [[nodiscard]] bool valid() const noexcept { return acquired_; }
   [[nodiscard]] const T* cdata() const noexcept {
     return acquired_ ? static_cast<const T*>(buf_.buf) : nullptr;
   }
@@ -195,22 +83,57 @@ class BufferView {
   [[nodiscard]] int64_t size() const noexcept {
     return acquired_ ? static_cast<int64_t>(buf_.len / buf_.itemsize) : 0;
   }
-  [[nodiscard]] int64_t dim0() const noexcept {
-    return (acquired_ && buf_.ndim >= 1) ? static_cast<int64_t>(buf_.shape[0]) : 0;
-  }
   [[nodiscard]] int64_t dim1() const noexcept {
     return (acquired_ && buf_.ndim >= 2) ? static_cast<int64_t>(buf_.shape[1]) : 0;
   }
 
  private:
+  // After an error the destructor releases the buffer.
+  bool acquire(PyObject* obj, bool writable, const char* name, int ndim) {
+    release();
+    const int flags =
+        PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (writable ? PyBUF_WRITABLE : 0);
+    if (PyObject_GetBuffer(obj, &buf_, flags) != 0) {
+      return false;
+    }
+    acquired_ = true;
+    if (buf_.ndim != ndim) {
+      PyErr_Format(
+          PyExc_ValueError, "%s must be a %dD contiguous array", name, ndim);
+      return false;
+    }
+    if (!format_matches<T>(buf_)) {
+      PyErr_Format(
+          PyExc_TypeError,
+          "%s has incompatible dtype (format=%s, itemsize=%zd)",
+          name,
+          buf_.format ? buf_.format : "<null>",
+          buf_.itemsize);
+      return false;
+    }
+    return true;
+  }
+
+  bool check_dim(const char* name, int axis, int64_t expected) const {
+    const int64_t n = static_cast<int64_t>(buf_.shape[axis]);
+    if (expected < 0 || n == expected) {
+      return true;
+    }
+    PyErr_Format(
+        PyExc_ValueError,
+        "%s length mismatch on axis %d: expected %lld, got %lld",
+        name,
+        axis,
+        static_cast<long long>(expected),
+        static_cast<long long>(n));
+    return false;
+  }
+
   Py_buffer buf_{};
   bool acquired_ = false;
 };
 
-// ---------------------------------------------------------------------------
-// Exact Shewchuk floating-point summation (bit-exact match with math.fsum)
-// ---------------------------------------------------------------------------
-
+// Exact Shewchuk floating-point summation (bit-exact match with math.fsum).
 struct ExactSum {
   std::vector<double> partials;
 
@@ -263,9 +186,7 @@ struct ExactSum {
   }
 };
 
-// ---------------------------------------------------------------------------
-// Math & search primitives matching Python reference exactly
-// ---------------------------------------------------------------------------
+// Math and search primitives matching the Python reference exactly.
 
 [[nodiscard]] inline double clamp_d(double v, double lo, double hi) noexcept {
   return (v < lo) ? lo : ((v > hi) ? hi : v);
@@ -318,10 +239,6 @@ struct ExactSum {
   return static_cast<int64_t>(std::upper_bound(arr + cur, arr + hi, val) - arr);
 }
 
-// ---------------------------------------------------------------------------
-// Data views & core replay data structures
-// ---------------------------------------------------------------------------
-
 struct TapeView {
   BufferView<int64_t> q_ts;
   BufferView<double> q_bp;
@@ -340,7 +257,6 @@ struct TapeView {
   int64_t nq = 0;
   int64_t nt = 0;
   int64_t n_l2_levels = 0;
-  bool has_l2 = false;
 };
 
 struct IndexView {
@@ -381,7 +297,6 @@ struct ConfigCpp {
 };
 
 struct RestingOrder {
-  bool active = false;
   int side = 0;
   double price = 0.0;
   double depth_bps = 0.0;
@@ -392,18 +307,12 @@ struct RestingOrder {
 
 struct PendingMarkout {
   int64_t mature_ts = 0;
-  int64_t fill_ts = 0;
   int side = 0;
-  double depth_bps = 0.0;
   double fill_mid = 0.0;
   bool is_pickoff = false;
 };
 
 struct MaturedMarkoutCpp {
-  int64_t fill_ts = 0;
-  int64_t mature_ts = 0;
-  int side = 0;
-  double depth_bps = 0.0;
   double markout_bps = 0.0;
   bool is_pickoff = false;
 };
@@ -424,8 +333,6 @@ struct QuoteActionCpp {
   bool has_ask = false;
   double bid_px = 0.0;
   double ask_px = 0.0;
-  int bid_clips = 0;
-  int ask_clips = 0;
   int taker_clips = 0;
 };
 
@@ -482,10 +389,7 @@ struct ReplayOutput {
   std::vector<double> fill_markouts;  // row-major (n_fills, n_horizons)
 };
 
-// ---------------------------------------------------------------------------
-// Reservation-price quote builder (exact match with strategies.py)
-// ---------------------------------------------------------------------------
-
+// Reservation-price quote builder (exact match with strategies.py).
 [[nodiscard]] inline QuoteActionCpp build_quotes_from_reservation(
     double snap_bid_px,
     double snap_ask_px,
@@ -510,7 +414,6 @@ struct ReplayOutput {
     if (bp < snap_ask_px - kPriceEps) {
       act.has_bid = true;
       act.bid_px = bp;
-      act.bid_clips = 1;
     }
   }
 
@@ -522,20 +425,15 @@ struct ReplayOutput {
     if (ap > snap_bid_px + kPriceEps) {
       act.has_ask = true;
       act.ask_px = ap;
-      act.ask_clips = 1;
     }
   }
 
   return act;
 }
 
-// ---------------------------------------------------------------------------
-// LOB execution helpers (L2 queue lookup + time-ordered trade and quote scan)
-// ---------------------------------------------------------------------------
-
 inline std::pair<double, bool> l2_queue_at_price(
     const TapeView& tape, int64_t q_pos, int side, double price) noexcept {
-  if (!tape.has_l2 || tape.n_l2_levels <= 0) {
+  if (tape.n_l2_levels == 0) {
     return {0.0, true};
   }
   const int64_t n_lv = tape.n_l2_levels;
@@ -642,10 +540,7 @@ inline void scan_resting_order(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Core templated event-driven replay loop (zero virtual-call overhead)
-// ---------------------------------------------------------------------------
-
+// Event-driven replay loop, a template so that no step makes a virtual call.
 template <typename StepFn>
 ReplayOutput run_replay_core(
     const TapeView& tape,
@@ -691,16 +586,8 @@ ReplayOutput run_replay_core(
   ExactSum cash_fsum;
   double running_cash_usd = 0.0;
   double pos = 0.0;  // signed position in clips
-  double maker_clips = 0.0;
   double taker_clips_done = 0.0;
-  double traded_notional = 0.0;
-  double maker_notional = 0.0;
-  double maker_fees = 0.0;
-  int64_t maker_fills = 0;
-  int64_t taker_fills = 0;
-  int64_t pickoff_fills = 0;
-  int64_t submitted_sides = 0;
-  int64_t gtx_rejects = 0;
+  ReplayOutput out;
 
   RestingOrder active_bid;
   RestingOrder active_ask;
@@ -714,7 +601,6 @@ ReplayOutput run_replay_core(
   raw_fills.reserve(2048);
 
   double inv_abs_sum = 0.0;
-  double max_abs_inv = 0.0;
   FeedbackCpp prev_fb{};
 
   int64_t last_fq_pos = 0;
@@ -738,18 +624,18 @@ ReplayOutput run_replay_core(
       pos = whole;
     }
     const double not_usd = qty * fill_px;
-    traded_notional += not_usd;
+    out.traded_notional_usd += not_usd;
     if (is_maker) {
-      ++maker_fills;
-      maker_clips += clips;
-      maker_notional += not_usd;
-      maker_fees += fee_usd;
+      ++out.maker_fills;
+      out.maker_clips += clips;
+      out.maker_notional_usd += not_usd;
+      out.maker_fees_usd += fee_usd;
     } else {
-      ++taker_fills;
+      ++out.taker_fills;
       taker_clips_done += clips;
     }
     if (is_pickoff) {
-      ++pickoff_fills;
+      ++out.latency_pickoff_fills;
     }
     int64_t lb = 0;
     if (last_fq_pos < nq && q_ts[last_fq_pos] < fill_ts) {
@@ -795,14 +681,7 @@ ReplayOutput run_replay_core(
       while (slot != pending_mk.begin() && (slot - 1)->mature_ts > mature_ts) {
         --slot;
       }
-      pending_mk.insert(slot, PendingMarkout{
-          mature_ts,
-          fill_ts,
-          side,
-          depth_bps,
-          fill_mid,
-          is_pickoff,
-      });
+      pending_mk.insert(slot, PendingMarkout{mature_ts, side, fill_mid, is_pickoff});
     }
   };
 
@@ -813,7 +692,7 @@ ReplayOutput run_replay_core(
                         int64_t q_lo,
                         int64_t q_hi,
                         bool pickoff) -> bool {
-    if (!order.active || order.remaining <= 0.0) {
+    if (order.remaining <= 0.0) {
       return false;
     }
     bool traded = false;
@@ -855,21 +734,14 @@ ReplayOutput run_replay_core(
       const double mat_mid = 0.5 * (q_bp[m_pos] + q_ap[m_pos]);
       const double mk_bps =
           static_cast<double>(pm.side) * 1e4 * (mat_mid - pm.fill_mid) / pm.fill_mid;
-      matured_buf.push_back(MaturedMarkoutCpp{
-          pm.fill_ts,
-          pm.mature_ts,
-          pm.side,
-          pm.depth_bps,
-          mk_bps,
-          pm.is_pickoff,
-      });
+      matured_buf.push_back(MaturedMarkoutCpp{mk_bps, pm.is_pickoff});
     }
 
     // 2. Inventory & trace accounting
     const double abs_q = std::abs(pos);
     inv_abs_sum += abs_q;
-    if (abs_q > max_abs_inv) {
-      max_abs_inv = abs_q;
+    if (abs_q > out.max_abs_inventory_clips) {
+      out.max_abs_inventory_clips = abs_q;
     }
     if (trace_inv != nullptr && trace_mtm != nullptr) {
       trace_inv[k] = pos;
@@ -935,19 +807,17 @@ ReplayOutput run_replay_core(
     RestingOrder new_bid;
     bool sub_bid = false;
     double bid_depth_bps = 0.0;
-    if (action.bid_clips > 0 && action.has_bid && std::isfinite(action.bid_px) &&
-        bid_room > kClipEps) {
+    if (action.has_bid && std::isfinite(action.bid_px) && bid_room > kClipEps) {
       const double p_b = round_price_to_tick(action.bid_px, tick, 1);
       if (cfg.gtx_post_only && p_b >= act_a - kPriceEps) {
-        ++gtx_rejects;
+        ++out.gtx_rejects;
       } else {
         sub_bid = true;
-        ++submitted_sides;
+        ++out.submitted_sides;
         bid_depth_bps = std::max(0.0, 1e4 * (act_mid - p_b) / act_mid);
-        if (active_bid.active && active_bid.remaining > 0.0 &&
+        if (active_bid.remaining > 0.0 &&
             std::abs(active_bid.price - p_b) <= kPriceEps) {
           new_bid = RestingOrder{
-              true,
               1,
               p_b,
               bid_depth_bps,
@@ -956,16 +826,16 @@ ReplayOutput run_replay_core(
               std::min(active_bid.remaining, bid_room),
           };
         } else if (!conservative) {
-          new_bid = RestingOrder{true, 1, p_b, bid_depth_bps, 0.0, false, bid_room};
+          new_bid = RestingOrder{1, p_b, bid_depth_bps, 0.0, false, bid_room};
         } else if (p_b > act_b + kPriceEps) {
-          new_bid = RestingOrder{true, 1, p_b, bid_depth_bps, 0.0, false, bid_room};
+          new_bid = RestingOrder{1, p_b, bid_depth_bps, 0.0, false, bid_room};
         } else if (std::abs(p_b - act_b) <= kPriceEps) {
           new_bid = RestingOrder{
-              true, 1, p_b, bid_depth_bps, act_bq * q_keep_frac, false, bid_room};
+              1, p_b, bid_depth_bps, act_bq * q_keep_frac, false, bid_room};
         } else {
           const auto [q_ah, req_str] = l2_queue_at_price(tape, aq_pos, 1, p_b);
           new_bid = RestingOrder{
-              true, 1, p_b, bid_depth_bps, q_ah * q_keep_frac, req_str, bid_room};
+              1, p_b, bid_depth_bps, q_ah * q_keep_frac, req_str, bid_room};
         }
       }
     }
@@ -976,19 +846,17 @@ ReplayOutput run_replay_core(
     RestingOrder new_ask;
     bool sub_ask = false;
     double ask_depth_bps = 0.0;
-    if (action.ask_clips > 0 && action.has_ask && std::isfinite(action.ask_px) &&
-        ask_room > kClipEps) {
+    if (action.has_ask && std::isfinite(action.ask_px) && ask_room > kClipEps) {
       const double p_a = round_price_to_tick(action.ask_px, tick, -1);
       if (cfg.gtx_post_only && p_a <= act_b + kPriceEps) {
-        ++gtx_rejects;
+        ++out.gtx_rejects;
       } else {
         sub_ask = true;
-        ++submitted_sides;
+        ++out.submitted_sides;
         ask_depth_bps = std::max(0.0, 1e4 * (p_a - act_mid) / act_mid);
-        if (active_ask.active && active_ask.remaining > 0.0 &&
+        if (active_ask.remaining > 0.0 &&
             std::abs(active_ask.price - p_a) <= kPriceEps) {
           new_ask = RestingOrder{
-              true,
               -1,
               p_a,
               ask_depth_bps,
@@ -997,16 +865,16 @@ ReplayOutput run_replay_core(
               std::min(active_ask.remaining, ask_room),
           };
         } else if (!conservative) {
-          new_ask = RestingOrder{true, -1, p_a, ask_depth_bps, 0.0, false, ask_room};
+          new_ask = RestingOrder{-1, p_a, ask_depth_bps, 0.0, false, ask_room};
         } else if (p_a < act_a - kPriceEps) {
-          new_ask = RestingOrder{true, -1, p_a, ask_depth_bps, 0.0, false, ask_room};
+          new_ask = RestingOrder{-1, p_a, ask_depth_bps, 0.0, false, ask_room};
         } else if (std::abs(p_a - act_a) <= kPriceEps) {
           new_ask = RestingOrder{
-              true, -1, p_a, ask_depth_bps, act_aq * q_keep_frac, false, ask_room};
+              -1, p_a, ask_depth_bps, act_aq * q_keep_frac, false, ask_room};
         } else {
           const auto [q_ah, req_str] = l2_queue_at_price(tape, aq_pos, -1, p_a);
           new_ask = RestingOrder{
-              true, -1, p_a, ask_depth_bps, q_ah * q_keep_frac, req_str, ask_room};
+              -1, p_a, ask_depth_bps, q_ah * q_keep_frac, req_str, ask_room};
         }
       }
     }
@@ -1038,20 +906,19 @@ ReplayOutput run_replay_core(
   const double end_mid = 0.5 * (end_b + end_a);
   const double q_term_qty = pos * clip_qty;
 
-  double liq_cost_usd = 0.0;
   if (pos > 0.0) {
     const double liq_spread = q_term_qty * (end_mid - end_b);
     const double liq_fee = q_term_qty * end_b * taker_fee_rate;
-    liq_cost_usd = liq_spread + liq_fee;
+    out.liquidation_cost_usd = liq_spread + liq_fee;
   } else if (pos < 0.0) {
     const double abs_q_qty = std::abs(q_term_qty);
     const double liq_spread = abs_q_qty * (end_a - end_mid);
     const double liq_fee = abs_q_qty * end_a * taker_fee_rate;
-    liq_cost_usd = liq_spread + liq_fee;
+    out.liquidation_cost_usd = liq_spread + liq_fee;
   }
 
   const double cash_usd = cash_fsum.sum();
-  const double net_pnl_usd = cash_usd + q_term_qty * end_mid - liq_cost_usd;
+  out.net_pnl_usd = cash_usd + q_term_qty * end_mid - out.liquidation_cost_usd;
 
   ExactSum spread_fsum;
   ExactSum markout_fsum;
@@ -1076,7 +943,6 @@ ReplayOutput run_replay_core(
   };
   std::array<double, 3> mk_depth_wts{};
 
-  ReplayOutput out;
   if (cfg.record_fills) {
     out.fill_markouts.resize(raw_fills.size() * n_h);
   }
@@ -1128,60 +994,42 @@ ReplayOutput run_replay_core(
     fee_fsum.add(f.fee_usd);
   }
 
-  const double spread_cap_usd = spread_fsum.sum();
-  const double markout_usd = markout_fsum.sum();
-  const double resid_inv_usd = resid_fsum.sum();
-  const double total_fees_usd = fee_fsum.sum();
-  const double reconciled_usd =
-      spread_cap_usd + markout_usd + resid_inv_usd - total_fees_usd - liq_cost_usd;
-  const double recon_err_usd = net_pnl_usd - reconciled_usd;
+  out.spread_capture_usd = spread_fsum.sum();
+  out.markout_pnl_usd = markout_fsum.sum();
+  out.residual_inventory_pnl_usd = resid_fsum.sum();
+  out.fees_usd = fee_fsum.sum();
+  out.reconciled_pnl_usd = out.spread_capture_usd + out.markout_pnl_usd +
+                           out.residual_inventory_pnl_usd - out.fees_usd -
+                           out.liquidation_cost_usd;
+  out.reconciliation_error_usd = out.net_pnl_usd - out.reconciled_pnl_usd;
 
   const double day_scale = 1e4 / capital_usd;
-  const double not_scale = (traded_notional > 0.0) ? (1e4 / traded_notional) : 0.0;
-  const double total_clips = maker_clips + taker_clips_done;
-  const double mean_abs_inv = inv_abs_sum / static_cast<double>(n_steps);
+  const double not_scale =
+      (out.traded_notional_usd > 0.0) ? (1e4 / out.traded_notional_usd) : 0.0;
+  const double total_clips = out.maker_clips + taker_clips_done;
   const double duration_s =
       static_cast<double>(n_steps) * (static_cast<double>(cfg.decision_interval_ms) / 1000.0);
-  const double avg_hold_s =
-      (total_clips > 0.0)
-          ? ((mean_abs_inv * duration_s) / (0.5 * total_clips))
-          : 0.0;
 
   out.n_steps = n_steps;
   out.clip_qty = clip_qty;
   out.capital_usd = capital_usd;
-  out.traded_notional_usd = traded_notional;
-  out.maker_notional_usd = maker_notional;
-  out.maker_fees_usd = maker_fees;
-  out.net_pnl_usd = net_pnl_usd;
-  out.reconciled_pnl_usd = reconciled_usd;
-  out.reconciliation_error_usd = recon_err_usd;
-  out.spread_capture_usd = spread_cap_usd;
-  out.markout_pnl_usd = markout_usd;
-  out.residual_inventory_pnl_usd = resid_inv_usd;
-  out.fees_usd = total_fees_usd;
-  out.liquidation_cost_usd = liq_cost_usd;
-  out.net_pnl_bps_day = net_pnl_usd * day_scale;
-  out.net_pnl_bps_notional = net_pnl_usd * not_scale;
-  out.spread_capture_bps_notional = spread_cap_usd * not_scale;
-  out.markout_bps_notional = markout_usd * not_scale;
-  out.residual_inventory_bps_notional = resid_inv_usd * not_scale;
-  out.fees_bps_notional = total_fees_usd * not_scale;
-  out.liquidation_bps_notional = liq_cost_usd * not_scale;
-  out.reconciliation_error_bps_day = recon_err_usd * day_scale;
-  out.maker_fills = maker_fills;
-  out.maker_clips = maker_clips;
-  out.taker_fills = taker_fills;
-  out.latency_pickoff_fills = pickoff_fills;
-  out.submitted_sides = submitted_sides;
-  out.fill_rate = (submitted_sides > 0)
-                      ? (maker_clips / static_cast<double>(submitted_sides))
+  out.net_pnl_bps_day = out.net_pnl_usd * day_scale;
+  out.net_pnl_bps_notional = out.net_pnl_usd * not_scale;
+  out.spread_capture_bps_notional = out.spread_capture_usd * not_scale;
+  out.markout_bps_notional = out.markout_pnl_usd * not_scale;
+  out.residual_inventory_bps_notional = out.residual_inventory_pnl_usd * not_scale;
+  out.fees_bps_notional = out.fees_usd * not_scale;
+  out.liquidation_bps_notional = out.liquidation_cost_usd * not_scale;
+  out.reconciliation_error_bps_day = out.reconciliation_error_usd * day_scale;
+  out.fill_rate = (out.submitted_sides > 0)
+                      ? (out.maker_clips / static_cast<double>(out.submitted_sides))
                       : 0.0;
-  out.gtx_rejects = gtx_rejects;
   out.terminal_inventory_clips = pos;
-  out.mean_abs_inventory_clips = mean_abs_inv;
-  out.max_abs_inventory_clips = max_abs_inv;
-  out.avg_holding_time_s = avg_hold_s;
+  out.mean_abs_inventory_clips = inv_abs_sum / static_cast<double>(n_steps);
+  out.avg_holding_time_s =
+      (total_clips > 0.0)
+          ? ((out.mean_abs_inventory_clips * duration_s) / (0.5 * total_clips))
+          : 0.0;
 
   out.markout_curve.resize(n_h);
   for (std::size_t hi = 0; hi < n_h; ++hi) {
@@ -1199,10 +1047,6 @@ ReplayOutput run_replay_core(
   }
   return out;
 }
-
-// ---------------------------------------------------------------------------
-// Strategy parameters, calibration, and online 3-state HMM filter (B0..M2 + hooks)
-// ---------------------------------------------------------------------------
 
 struct CalibCpp {
   double sigma_bps_per_sqrt_s = 1.0;
@@ -1489,9 +1333,13 @@ struct OnlineToxicityFilterCpp {
   }
 };
 
-// ---------------------------------------------------------------------------
-// Python argument parsers & output packers
-// ---------------------------------------------------------------------------
+template <std::size_t N>
+bool copy_array(PyObject* obj, const char* name, std::array<double, N>& out) {
+  BufferView<double> view;
+  if (!view.acquire_1d(obj, false, name, static_cast<int64_t>(N))) return false;
+  std::copy_n(view.cdata(), N, out.begin());
+  return true;
+}
 
 bool parse_tape(PyObject* tape_tuple, TapeView& tv) {
   PyObject* o_qts = nullptr;
@@ -1558,7 +1406,6 @@ bool parse_tape(PyObject* tape_tuple, TapeView& tv) {
       return false;
     if (!tv.l2_aq.acquire_2d(o_l2aq, false, "l2_ask_qty", tv.nq, tv.n_l2_levels))
       return false;
-    tv.has_l2 = tv.n_l2_levels > 0;
   }
   return true;
 }
@@ -1991,70 +1838,17 @@ PyObject* pack_replay_output(
   return d;
 }
 
-// ---------------------------------------------------------------------------
-// Python entry point 1: build_replay_index_raw
-// ---------------------------------------------------------------------------
-
 static PyObject* py_build_replay_index_raw(PyObject* self, PyObject* args) {
   (void)self;
-  PyObject* in_tuple = nullptr;
-  PyObject* out_tuple = nullptr;
-  if (!PyArg_ParseTuple(args, "OO", &in_tuple, &out_tuple)) {
-    return nullptr;
-  }
-
-  PyObject* o_qts = nullptr;
-  PyObject* o_qbp = nullptr;
-  PyObject* o_qbq = nullptr;
-  PyObject* o_qap = nullptr;
-  PyObject* o_qaq = nullptr;
-  PyObject* o_tts = nullptr;
-  PyObject* o_tpx = nullptr;
-  PyObject* o_tqty = nullptr;
-  PyObject* o_tside = nullptr;
-  double tick_size = 0.0;
+  PyObject* o_tape = nullptr;
   long long dec_ms_ll = 0;
-  if (!PyArg_ParseTuple(
-          in_tuple,
-          "OOOOOOOOOdL",
-          &o_qts,
-          &o_qbp,
-          &o_qbq,
-          &o_qap,
-          &o_qaq,
-          &o_tts,
-          &o_tpx,
-          &o_tqty,
-          &o_tside,
-          &tick_size,
-          &dec_ms_ll)) {
+  PyObject* out_tuple = nullptr;
+  if (!PyArg_ParseTuple(args, "OLO", &o_tape, &dec_ms_ll, &out_tuple)) {
     return nullptr;
   }
 
-  BufferView<int64_t> q_ts;
-  BufferView<double> q_bp;
-  BufferView<double> q_bq;
-  BufferView<double> q_ap;
-  BufferView<double> q_aq;
-  BufferView<int64_t> t_ts;
-  BufferView<double> t_px;
-  BufferView<double> t_qty;
-  BufferView<int8_t> t_side;
-  if (!q_ts.acquire_1d(o_qts, false, "quote_ts_ms")) return nullptr;
-  const int64_t nq = q_ts.size();
-  if (nq < 2) {
-    PyErr_SetString(PyExc_ValueError, "DayTape requires at least 2 quotes");
-    return nullptr;
-  }
-  if (!q_bp.acquire_1d(o_qbp, false, "bid_px", nq)) return nullptr;
-  if (!q_bq.acquire_1d(o_qbq, false, "bid_qty", nq)) return nullptr;
-  if (!q_ap.acquire_1d(o_qap, false, "ask_px", nq)) return nullptr;
-  if (!q_aq.acquire_1d(o_qaq, false, "ask_qty", nq)) return nullptr;
-  if (!t_ts.acquire_1d(o_tts, false, "trade_ts_ms")) return nullptr;
-  const int64_t nt = t_ts.size();
-  if (!t_px.acquire_1d(o_tpx, false, "trade_px", nt)) return nullptr;
-  if (!t_qty.acquire_1d(o_tqty, false, "trade_qty", nt)) return nullptr;
-  if (!t_side.acquire_1d(o_tside, false, "trade_side", nt)) return nullptr;
+  TapeView tape;
+  if (!parse_tape(o_tape, tape)) return nullptr;
 
   PyObject* o_dects = nullptr;
   PyObject* o_qidx = nullptr;
@@ -2165,15 +1959,17 @@ static PyObject* py_build_replay_index_raw(PyObject* self, PyObject* args) {
 
   Py_BEGIN_ALLOW_THREADS;
 
-  const int64_t* qts = q_ts.cdata();
-  const double* qbp = q_bp.cdata();
-  const double* qbq = q_bq.cdata();
-  const double* qap = q_ap.cdata();
-  const double* qaq = q_aq.cdata();
-  const int64_t* tts = t_ts.cdata();
-  const double* tpx = t_px.cdata();
-  const double* tqty = t_qty.cdata();
-  const int8_t* tside = t_side.cdata();
+  const int64_t nq = tape.nq;
+  const int64_t nt = tape.nt;
+  const int64_t* qts = tape.q_ts.cdata();
+  const double* qbp = tape.q_bp.cdata();
+  const double* qbq = tape.q_bq.cdata();
+  const double* qap = tape.q_ap.cdata();
+  const double* qaq = tape.q_aq.cdata();
+  const int64_t* tts = tape.t_ts.cdata();
+  const double* tpx = tape.t_px.cdata();
+  const double* tqty = tape.t_qty.cdata();
+  const int8_t* tside = tape.t_side.cdata();
 
   int64_t* dec = out_dects.data();
   int64_t* qidx = out_qidx.data();
@@ -2202,7 +1998,7 @@ static PyObject* py_build_replay_index_raw(PyObject* self, PyObject* args) {
 
   const int64_t t_start = qts[0];
   const int64_t t_end = qts[nq - 1];
-  const double inv_tick = 1.0 / tick_size;
+  const double inv_tick = 1.0 / tape.tick_size;
   constexpr double kInf = std::numeric_limits<double>::infinity();
 
   int64_t qi = 0;
@@ -2372,10 +2168,6 @@ static PyObject* py_build_replay_index_raw(PyObject* self, PyObject* args) {
   Py_RETURN_NONE;
 }
 
-// ---------------------------------------------------------------------------
-// Python entry point 2: replay_strategy_raw (B0..M2 + extensible hooks)
-// ---------------------------------------------------------------------------
-
 static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
   (void)self;
   PyObject* o_tape = nullptr;
@@ -2396,7 +2188,6 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
   if (!parse_index(o_idx, idx)) return nullptr;
   if (!parse_config(o_cfg, cfg)) return nullptr;
 
-  // Parse strategy spec
   int strat_code = 0;
   double dt_s = 1.0;
   double offset_bps = 0.0;
@@ -2416,22 +2207,12 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
           &o_params)) {
     return nullptr;
   }
-  if (strat_code < 0 || strat_code > 5) {
-    PyErr_Format(PyExc_ValueError, "Unknown strategy_code: %d", strat_code);
-    return nullptr;
-  }
 
   CalibCpp cal;
   StrategyParamsCpp sp;
   HmmParamsCpp hp;
 
   if (strat_code >= 1) {
-    if (o_cal_scalars == Py_None || o_cal_alpha == Py_None || o_params == Py_None) {
-      PyErr_SetString(
-          PyExc_ValueError,
-          "Calibration and StrategyParams are required for strategy_code >= 1");
-      return nullptr;
-    }
     if (!PyArg_ParseTuple(
             o_cal_scalars,
             "dddd",
@@ -2445,15 +2226,9 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
     PyObject* o_xs = nullptr;
     PyObject* o_ab = nullptr;
     if (!PyArg_ParseTuple(o_cal_alpha, "OOO", &o_xm, &o_xs, &o_ab)) return nullptr;
-    BufferView<double> xm_v;
-    BufferView<double> xs_v;
-    BufferView<double> ab_v;
-    if (!xm_v.acquire_1d(o_xm, false, "alpha_x_mean", 4)) return nullptr;
-    if (!xs_v.acquire_1d(o_xs, false, "alpha_x_std", 4)) return nullptr;
-    if (!ab_v.acquire_1d(o_ab, false, "alpha_beta", 4)) return nullptr;
-    std::memcpy(cal.alpha_x_mean.data(), xm_v.cdata(), 4 * sizeof(double));
-    std::memcpy(cal.alpha_x_std.data(), xs_v.cdata(), 4 * sizeof(double));
-    std::memcpy(cal.alpha_beta.data(), ab_v.cdata(), 4 * sizeof(double));
+    if (!copy_array(o_xm, "alpha_x_mean", cal.alpha_x_mean)) return nullptr;
+    if (!copy_array(o_xs, "alpha_x_std", cal.alpha_x_std)) return nullptr;
+    if (!copy_array(o_ab, "alpha_beta", cal.alpha_beta)) return nullptr;
 
     if (!PyArg_ParseTuple(
             o_params,
@@ -2477,10 +2252,6 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
   }
 
   if (strat_code >= 4) {
-    if (o_hmm == Py_None) {
-      PyErr_SetString(PyExc_ValueError, "HMM parameters required for M1/M2");
-      return nullptr;
-    }
     PyObject* o_om = nullptr;
     PyObject* o_os = nullptr;
     PyObject* o_pi = nullptr;
@@ -2513,55 +2284,30 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
             &hp.private_markout_weight)) {
       return nullptr;
     }
-    BufferView<double> om_v;
-    BufferView<double> os_v;
-    BufferView<double> pi_v;
-    BufferView<double> tr_v;
-    BufferView<double> em_v;
-    BufferView<double> ev_v;
-    BufferView<double> rs_v;
-    BufferView<double> ra_v;
-    BufferView<double> rk_v;
-    BufferView<double> ras_v;
-    BufferView<double> m1m_v;
-    BufferView<double> m1s_v;
-    if (!om_v.acquire_1d(o_om, false, "hmm.obs_mean", 4)) return nullptr;
-    if (!os_v.acquire_1d(o_os, false, "hmm.obs_std", 4)) return nullptr;
-    if (!pi_v.acquire_1d(o_pi, false, "hmm.pi", 3)) return nullptr;
-    if (!tr_v.acquire_1d(o_tr, false, "hmm.trans_flat", 9)) return nullptr;
-    if (!em_v.acquire_1d(o_em, false, "hmm.emit_mean_flat", 12)) return nullptr;
-    if (!ev_v.acquire_1d(o_ev, false, "hmm.emit_var_flat", 12)) return nullptr;
-    if (!rs_v.acquire_1d(o_rs, false, "hmm.regime_sigma_bps", 3)) return nullptr;
-    if (!ra_v.acquire_1d(o_ra, false, "hmm.regime_A_per_s", 3)) return nullptr;
-    if (!rk_v.acquire_1d(o_rk, false, "hmm.regime_kappa_per_bps", 3)) return nullptr;
-    if (!ras_v.acquire_1d(o_ras, false, "hmm.regime_adverse_selection_bps", 3))
-      return nullptr;
-    if (!m1m_v.acquire_1d(o_m1m, false, "hmm.regime_private_mk1s_mean_bps", 3))
-      return nullptr;
-    if (!m1s_v.acquire_1d(o_m1s, false, "hmm.regime_private_mk1s_std_bps", 3))
-      return nullptr;
+    std::array<double, 12> emit_var;
+    std::array<double, 3> mk1_std;
+    if (!copy_array(o_om, "hmm.obs_mean", hp.obs_mean)) return nullptr;
+    if (!copy_array(o_os, "hmm.obs_std", hp.obs_std)) return nullptr;
+    if (!copy_array(o_pi, "hmm.pi", hp.pi)) return nullptr;
+    if (!copy_array(o_tr, "hmm.trans_flat", hp.trans)) return nullptr;
+    if (!copy_array(o_em, "hmm.emit_mean_flat", hp.emit_mean)) return nullptr;
+    if (!copy_array(o_ev, "hmm.emit_var_flat", emit_var)) return nullptr;
+    if (!copy_array(o_rs, "hmm.regime_sigma_bps", hp.r_sig)) return nullptr;
+    if (!copy_array(o_ra, "hmm.regime_A_per_s", hp.r_a)) return nullptr;
+    if (!copy_array(o_rk, "hmm.regime_kappa_per_bps", hp.r_k)) return nullptr;
+    if (!copy_array(o_ras, "hmm.regime_adverse_selection_bps", hp.r_as)) return nullptr;
+    if (!copy_array(o_m1m, "hmm.regime_private_mk1s_mean_bps", hp.mk1_m)) return nullptr;
+    if (!copy_array(o_m1s, "hmm.regime_private_mk1s_std_bps", mk1_std)) return nullptr;
 
-    std::memcpy(hp.obs_mean.data(), om_v.cdata(), 4 * sizeof(double));
-    std::memcpy(hp.obs_std.data(), os_v.cdata(), 4 * sizeof(double));
-    std::memcpy(hp.pi.data(), pi_v.cdata(), 3 * sizeof(double));
-    std::memcpy(hp.trans.data(), tr_v.cdata(), 9 * sizeof(double));
-    std::memcpy(hp.emit_mean.data(), em_v.cdata(), 12 * sizeof(double));
-    std::memcpy(hp.r_sig.data(), rs_v.cdata(), 3 * sizeof(double));
-    std::memcpy(hp.r_a.data(), ra_v.cdata(), 3 * sizeof(double));
-    std::memcpy(hp.r_k.data(), rk_v.cdata(), 3 * sizeof(double));
-    std::memcpy(hp.r_as.data(), ras_v.cdata(), 3 * sizeof(double));
-    std::memcpy(hp.mk1_m.data(), m1m_v.cdata(), 3 * sizeof(double));
-
-    const double* ev_ptr = ev_v.cdata();
     for (int s = 0; s < 3; ++s) {
       double ld = 0.0;
       for (int d = 0; d < 4; ++d) {
-        const double v = ev_ptr[s * 4 + d];
+        const double v = emit_var[s * 4 + d];
         hp.emit_iv[s * 4 + d] = 1.0 / v;
         ld += std::log(kTwoPi * v);
       }
       hp.emit_ld[s] = ld;
-      const double ms = m1s_v.cdata()[s];
+      const double ms = mk1_std[s];
       const double ms2 = ms * ms;
       hp.mk1_iv[s] = 1.0 / ms2;
       hp.mk1_ld[s] = std::log(kTwoPi * ms2);
@@ -2599,7 +2345,6 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
   const double* dir_signal_ptr = dir_signal_v.cdata();
   const bool one_sided_toxic_pull = (one_sided_pull_i != 0);
 
-  // Parse optional output buffers
   PyObject* o_tinv = nullptr;
   PyObject* o_tmtm = nullptr;
   PyObject* o_beliefs = nullptr;
@@ -2658,13 +2403,11 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
             act.has_bid = true;
             act.bid_px =
                 round_price_to_tick(bp[k] * (1.0 - offset_bps * 1e-4), tick, 1);
-            act.bid_clips = 1;
           }
           if (q > -qmax) {
             act.has_ask = true;
             act.ask_px =
                 round_price_to_tick(ap[k] * (1.0 + offset_bps * 1e-4), tick, -1);
-            act.ask_clips = 1;
           }
           return act;
         });
@@ -2986,10 +2729,6 @@ static PyObject* py_replay_strategy_raw(PyObject* self, PyObject* args) {
   return pack_replay_output(out, cfg, o_frec_cls, &final_state);
 }
 
-// ---------------------------------------------------------------------------
-// Python entry point 3: replay_precomputed_quotes_raw
-// ---------------------------------------------------------------------------
-
 static PyObject* py_replay_precomputed_quotes_raw(PyObject* self, PyObject* args) {
   (void)self;
   PyObject* o_tape = nullptr;
@@ -3087,13 +2826,11 @@ static PyObject* py_replay_precomputed_quotes_raw(PyObject* self, PyObject* args
         if ((qb == nullptr || qb[k] != 0) && std::isfinite(b)) {
           act.has_bid = true;
           act.bid_px = b;
-          act.bid_clips = 1;
         }
         const double a = apx[k];
         if ((qa == nullptr || qa[k] != 0) && std::isfinite(a)) {
           act.has_ask = true;
           act.ask_px = a;
-          act.ask_clips = 1;
         }
         return act;
       });
@@ -3112,10 +2849,6 @@ static PyObject* py_replay_precomputed_quotes_raw(PyObject* self, PyObject* args
 
   return pack_replay_output(out, cfg, o_frec_cls);
 }
-
-// ---------------------------------------------------------------------------
-// Python entry point 4: replay_reservation_schedule_raw
-// ---------------------------------------------------------------------------
 
 static PyObject* py_replay_reservation_schedule_raw(PyObject* self, PyObject* args) {
   (void)self;
@@ -3170,11 +2903,9 @@ static PyObject* py_replay_reservation_schedule_raw(PyObject* self, PyObject* ar
     return nullptr;
   if (!hs_ask_v.acquire_1d(o_hs_ask, false, "half_spread_ask_bps", idx.n_steps))
     return nullptr;
-  if (o_ab_mode != Py_None &&
-      !ab_mode_v.acquire_1d(o_ab_mode, false, "allow_bid_mode", idx.n_steps))
+  if (!ab_mode_v.acquire_1d(o_ab_mode, false, "allow_bid_mode", idx.n_steps))
     return nullptr;
-  if (o_aa_mode != Py_None &&
-      !aa_mode_v.acquire_1d(o_aa_mode, false, "allow_ask_mode", idx.n_steps))
+  if (!aa_mode_v.acquire_1d(o_aa_mode, false, "allow_ask_mode", idx.n_steps))
     return nullptr;
 
   PyObject* o_tinv = nullptr;
@@ -3224,16 +2955,8 @@ static PyObject* py_replay_reservation_schedule_raw(PyObject* self, PyObject* ar
           const std::vector<MaturedMarkoutCpp>&) noexcept -> QuoteActionCpp {
         const double res_shift =
             base_res[k] - static_cast<double>(q) * inv_skew[k];
-        bool allow_bid = true;
-        if (ab_mode != nullptr) {
-          const int8_t m = ab_mode[k];
-          allow_bid = (m == 1) || (m == 2 && q < 0);
-        }
-        bool allow_ask = true;
-        if (aa_mode != nullptr) {
-          const int8_t m = aa_mode[k];
-          allow_ask = (m == 1) || (m == 2 && q > 0);
-        }
+        const bool allow_bid = ab_mode[k] == 1 || (ab_mode[k] == 2 && q < 0);
+        const bool allow_ask = aa_mode[k] == 1 || (aa_mode[k] == 2 && q > 0);
         int taker_clips = 0;
         const int abs_q = (q >= 0) ? q : -q;
         if (abs_q >= emerg_thresh) {

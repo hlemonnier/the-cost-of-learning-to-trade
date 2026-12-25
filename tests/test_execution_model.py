@@ -44,10 +44,12 @@ def _tape(quotes: list[Quote], trades: list[Trade]) -> DayTape:
 
 
 class _FixedBid:
+    """Bid ``price`` at the first step and ``later_price``, if given, afterwards."""
+
     name = "FixedBid"
 
-    def __init__(self, price: float) -> None:
-        self.price = price
+    def __init__(self, price: float, later_price: float | None = None) -> None:
+        self.prices = (price, later_price or price)
 
     def reset(self, symbol: str, tick_size: float) -> None:
         pass
@@ -55,7 +57,7 @@ class _FixedBid:
     def on_step(
         self, snapshot: MarketSnapshot, feedback: PrivateExecutionFeedback
     ) -> QuoteAction:
-        return QuoteAction(bid_px=self.price, bid_clips=1)
+        return QuoteAction(bid_px=self.prices[snapshot.step > 0], bid_clips=1)
 
 
 def _bid_fills(
@@ -64,6 +66,7 @@ def _bid_fills(
     fill_model: str,
     *,
     price: float = 99.5,
+    later_price: float | None = None,
     max_inventory_clips: int = 10,
 ) -> list[tuple[int, float]]:
     """Return ``(ts, clips)`` of a resting bid, identical in both backends."""
@@ -77,12 +80,13 @@ def _bid_fills(
         order_notional_usd=CLIP_USD,
         max_inventory_clips=max_inventory_clips,
     )
-    res = run_replay(index, _FixedBid(price), cfg, backend="python")
+    strategy = _FixedBid(price, later_price)
+    res = run_replay(index, strategy, cfg, backend="python")
     if native.HAS_CPP_EXT:
         n = len(index.decision_ts)
         cpp = native.replay_precomputed_quotes_cpp(
             index,
-            np.full(n, price),
+            np.array([strategy.prices[k > 0] for k in range(n)]),
             np.full(n, np.nan),
             quote_ask=np.zeros(n, dtype=np.int8),
             config=cfg,
@@ -166,8 +170,11 @@ def test_trades_come_before_quotes_at_equal_timestamps() -> None:
 
 
 def test_orders_are_cut_to_the_room_left_under_the_inventory_limit() -> None:
-    trades = [(200, 99.5, 0.6, -1), (1_200, 99.5, 0.7, -1), (1_300, 99.5, 0.7, -1)]
-    fills = _bid_fills([BOOK], trades, "optimistic", max_inventory_clips=1)
+    # The new price at the second step posts a new order while 0.6 of a clip is held
+    trades = [(200, 99.5, 0.6, -1), (1_200, 99.0, 0.7, -1), (1_300, 99.0, 0.7, -1)]
+    fills = _bid_fills(
+        [BOOK], trades, "optimistic", later_price=99.0, max_inventory_clips=1
+    )
     assert fills == [(200, 0.6), (1_200, 0.4)]
 
 

@@ -1,4 +1,4 @@
-"""The long computations. Each one is stored under work/, so an interrupted run resumes where it stopped."""
+"""The long computations. Each one is stored under work/, so an interrupted `python run.py` resumes where it stopped."""
 
 from __future__ import annotations
 
@@ -51,9 +51,3 @@ def seconds() -> dict[str, float]:
 def walk_forward(name: str) -> dict[str, Any]:
     sha, dataset, n_boot, *costs = WALK_FORWARDS[name]
     return cached(f"walkforward_{name}", lambda: walkforward.run(repo.load(sha), dataset, n_boot, **(costs[0] if costs else {})))
-
-
-if __name__ == "__main__":
-    fetch.fetch()
-    for name in WALK_FORWARDS:
-        walk_forward(name)

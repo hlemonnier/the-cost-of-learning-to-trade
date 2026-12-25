@@ -87,13 +87,13 @@
 #set math.equation(numbering: "(1)")
 #show math.equation.where(block: true): set block(above: 0.52em, below: 0.52em)
 
+#let bold-if(on, body) = if on { strong(body) } else { body }
+
 // Helper: clean booktabs table wrapper
 #let qtable(caption: none, columns: auto, align: auto, header: (), rows: (), font-size: 7.6pt) = {
   block(breakable: false, width: 100%, above: 0.50em, below: 0.58em)[
-    #if caption != none {
-      text(size: 8.0pt, weight: "bold", fill: navy)[#caption]
-      v(2pt)
-    }
+    #text(size: 8.0pt, weight: "bold", fill: navy)[#caption]
+    #v(2pt)
     #set text(size: font-size)
     #set par(justify: false, leading: 0.43em)
     #show raw: set text(font: "DejaVu Sans Mono", size: font-size - 0.4pt, fill: navy)
@@ -128,9 +128,7 @@
   ]
 }
 
-// ============================================================================
-// MASTHEAD
-// ============================================================================
+// Masthead
 #block(width: 100%, below: 0.60em)[
   #line(length: 100%, stroke: 2pt + navy)
   #v(4pt)
@@ -159,9 +157,6 @@
   #line(length: 100%, stroke: 0.6pt + rule-gray)
 ]
 
-// ============================================================================
-// EXECUTIVE SUMMARY CALLOUT
-// ============================================================================
 #block(
   width: 100%,
   fill: ice,
@@ -197,9 +192,6 @@
   )
 ]
 
-// ============================================================================
-// SECTION 1
-// ============================================================================
 = The Core Desk Question: When Does Execution Feedback Pay for Itself?
 
 In a hidden-regime market with execution-return coupling $rho_t$ (formally specified in `docs/model_spec.md`, with complete proofs in `docs/mathematical_appendix.md`), posting a passive quote creates a dual-control trade-off. When the adverse-selection belief $b_t = Pr(H_t = +1 | cal(I)_t)$ is elevated, immediate expected quote payoff can be negative; yet abstaining from quoting censors private fill observations and delays detecting a transition back to benign flow.
@@ -250,9 +242,6 @@ Measuring genuine Value of Information (VOI) requires separating two structural 
   )),
 )
 
-// ============================================================================
-// SECTION 2
-// ============================================================================
 = Mathematical & Algorithmic Foundation
 
 == Selected-Feedback Observation Law, Sign Invariance & Bellman Recursion
@@ -329,9 +318,6 @@ At $theta in {$#core.bounds_theta$}$ (Table 5), this closed-form bound equals *#
   )),
 )
 
-// ============================================================================
-// SECTION 3
-// ============================================================================
 = Bayes-Adaptive Phase Boundary
 
 The posterior-weighted controller $arg max_a sum_j w_j Q_j (q, x, b_j, a)$ (Q-MDP / `weighted_q`) optimistically assumes the true model parameters are revealed after one step. We solve the exact two-model joint-belief Bellman recursion (`src/trade_learning/bayes_adaptive/`) over $(m, q, x, w, b_0, b_1)$ across both `symmetric` and `benign_toxic` flows, storing compact `int8` policy tables (*#bayes.ratio_bayes–#bayes.ratio_nf smaller* than dense `float64` Q-tables: #bayes.int8_mb vs #bayes.dense_mb at #bayes.grid_str, eliminating the legacy multi-gigabyte disk footprint).
@@ -371,9 +357,6 @@ Where weak $theta$ or fast switching keeps both candidate models quoting (`kappa
 
 *Independent simulation.* `verification/check_phase_boundary.py` plays both policies on #bayes.sim_n paired trajectories per regime (`phase_boundary_monte_carlo.json`). For `bt_uncertain_theta_T30` it gives #bayes.sim.bt_uncertain_theta_T30.mean #bayes.sim.bt_uncertain_theta_T30.ci, in line with the solver. The two symmetric cases keep their sign, but the coarse grid misses their size by about a quarter: #bayes.sim.kappa_theta75_k10_T30.mean #bayes.sim.kappa_theta75_k10_T30.ci against #bayes.sim.kappa_theta75_k10_T30.dp for `kappa_theta75_k10_T30`, and #bayes.sim.kappa_theta75_k25_T60.mean #bayes.sim.kappa_theta75_k25_T60.ci against #bayes.sim.kappa_theta75_k25_T60.dp for `kappa_theta75_k25_T60`. Differences of $10^(-4)$, such as `kappa_theta15_T30`, are below grid error.
 
-// ============================================================================
-// SECTION 4
-// ============================================================================
 = Real-Market Microstructure Study (Binance Vision L1)
 
 == Data Provenance, Chronological Split & LOB Replay
@@ -427,10 +410,10 @@ Table 9 reports equal-weight 3-asset portfolio performance across the #mkt.n_oos
   rows: mkt.oos_rows.map(r => (
     hl: r.highlight,
     cells: (
-      if r.highlight { strong(r.strategy) } else { r.strategy },
-      if r.highlight { strong(r.mean) } else { r.mean },
-      if r.highlight { strong(r.se) } else { r.se },
-      if r.highlight { strong(r.dd) } else { r.dd },
+      bold-if(r.highlight, r.strategy),
+      bold-if(r.highlight, r.mean),
+      bold-if(r.highlight, r.se),
+      bold-if(r.highlight, r.dd),
       r.edge, r.waterfall, r.fills, r.pickoffs, r.abs_q,
     ),
   )),
@@ -473,10 +456,6 @@ Table 9 reports equal-weight 3-asset portfolio performance across the #mkt.n_oos
   [*Figure 4:* Quote/cancel latency half-life across 0–250 ms showing monotonic pick-off share expansion (left) and linear maker-fee sensitivity from VIP rebates ($-0.5$ bps) to taker-like fees ($+2.0$ bps) (right).],
   width: 92%,
 )
-
-// ============================================================================
-// SECTION 5
-// ============================================================================
 = C++20 Replay Engine, 32-Day Study, Untouched Holdout & Breakeven Frontier
 
 == Zero-Dependency C++20 LOB Replay & HMM Accelerator
@@ -529,11 +508,11 @@ On one cached day, #cpp.day with #cpp.events events, C++20 matches pure Python e
   rows: rows.map(r => (
     hl: r.highlight,
     cells: (
-      if r.highlight { strong(r.strategy) } else { r.strategy },
+      bold-if(r.highlight, r.strategy),
       r.cons_mean, r.cons_se, r.cons_edge,
-      if r.highlight { strong(r.opt_mean) } else { r.opt_mean },
+      bold-if(r.highlight, r.opt_mean),
       r.opt_se,
-      if r.highlight { strong(r.opt_edge) } else { r.opt_edge },
+      bold-if(r.highlight, r.opt_edge),
       r.opt_mk5s,
     ),
   )),
@@ -589,12 +568,12 @@ The frontier replays `latency_ms` $in {0, 5, 10, 20, 50, 100}$ $times$ `{conserv
   rows: front.bridge_rows.map(r => (
     hl: r.highlight,
     cells: (
-      if r.highlight { strong(r.stage) } else { r.stage },
-      if r.highlight { strong(r.edge) } else { r.edge },
+      bold-if(r.highlight, r.stage),
+      bold-if(r.highlight, r.edge),
       r.d_edge,
-      if r.highlight { strong(r.pnl) } else { r.pnl },
+      bold-if(r.highlight, r.pnl),
       r.d_pnl,
-      if r.highlight { strong(r.crosses) } else { r.crosses },
+      bold-if(r.highlight, r.crosses),
     ),
   )),
 )
@@ -611,9 +590,6 @@ The frontier replays `latency_ms` $in {0, 5, 10, 20, 50, 100}$ $times$ `{conserv
   width: 81%,
 )
 
-// ============================================================================
-// SECTION 6
-// ============================================================================
 = Desk Conclusion: Private Feedback, Causal Alpha & Queue Priority
 
 - *Queue position comes first.* On these three perpetuals, passive quoting from the back of the queue lost money for every strategy tested, on both sets of 32 days. No signal tested here changed that. The best response was to stop quoting.
@@ -626,9 +602,6 @@ The frontier replays `latency_ms` $in {0, 5, 10, 20, 50, 100}$ $times$ `{conserv
   *Revision note (24 December 2026).* The fill model was wrong, and correcting it reverses the main market result. Once an order's turn had come, the replay let any trade fill all of it, so a print of 0.001 BTC could fill an order of 0.25 BTC. A print now fills at most its own size. On the same 32 days, `M4` from the front of the queue goes from +314.61 to #alpha.m4_opt_mean bps/day and `M3` from +192.06 to #alpha.m3_opt_mean. The claims that both cross breakeven without a rebate, and that the back of the queue costs a fixed 1.41 bps/not, are withdrawn. `M2` is recalibrated on its own Train fills, and its gain over `M1` from the back of the queue goes from $-1.98$ to #alpha.m2_m1_cons_diff bps/day. The Tardis L2 results used the previous fill model and are removed until they are rerun. `M5`, the holdout, the turnover split and Table 3 are new.
 ]
 
-// ============================================================================
-// REFERENCES
-// ============================================================================
 #block(breakable: false, above: 0.70em)[
   #text(size: 10.1pt, weight: "bold", fill: navy)[References]
   #v(-3pt)

@@ -69,7 +69,6 @@ BTC_LEADLAG_FEATURE_NAMES: tuple[str, ...] = (
 def compute_cks_ofi(
     tape: DayTape,
     decision_ts: np.ndarray,
-    horizons_ms: tuple[int, ...] = ALPHA_HORIZONS_MS,
 ) -> dict[int, np.ndarray]:
     """Strictly causal normalized Cont-Kukanov-Stoikov L1 OFI over ``(t_k - H, t_k]``.
 
@@ -85,25 +84,23 @@ def compute_cks_ofi(
 
     e_b = np.zeros(nq, dtype=np.float64)
     e_a = np.zeros(nq, dtype=np.float64)
-    if nq > 1:
-        e_b[1:] = np.where(bp[1:] >= bp[:-1], bq[1:], 0.0) - np.where(
-            bp[1:] <= bp[:-1], bq[:-1], 0.0
-        )
-        e_a[1:] = np.where(ap[1:] <= ap[:-1], aq[1:], 0.0) - np.where(
-            ap[1:] >= ap[:-1], aq[:-1], 0.0
-        )
+    e_b[1:] = np.where(bp[1:] >= bp[:-1], bq[1:], 0.0) - np.where(
+        bp[1:] <= bp[:-1], bq[:-1], 0.0
+    )
+    e_a[1:] = np.where(ap[1:] <= ap[:-1], aq[1:], 0.0) - np.where(
+        ap[1:] >= ap[:-1], aq[:-1], 0.0
+    )
     ofi_ev = e_b - e_a
     abs_ev = np.abs(e_b) + np.abs(e_a)
 
     cs_ofi = np.zeros(nq + 1, dtype=np.float64)
     cs_abs = np.zeros(nq + 1, dtype=np.float64)
-    if nq > 0:
-        np.cumsum(ofi_ev, out=cs_ofi[1:])
-        np.cumsum(abs_ev, out=cs_abs[1:])
+    np.cumsum(ofi_ev, out=cs_ofi[1:])
+    np.cumsum(abs_ev, out=cs_abs[1:])
 
     end_idx = np.searchsorted(q_ts, decision_ts, side="right")
     out: dict[int, np.ndarray] = {}
-    for h in horizons_ms:
+    for h in ALPHA_HORIZONS_MS:
         start_idx = np.searchsorted(q_ts, decision_ts - int(h), side="right")
         num = cs_ofi[end_idx] - cs_ofi[start_idx]
         den = cs_abs[end_idx] - cs_abs[start_idx]
@@ -115,7 +112,6 @@ def compute_cks_ofi(
 def compute_trade_imbalance_horizons(
     tape: DayTape,
     decision_ts: np.ndarray,
-    horizons_ms: tuple[int, ...] = ALPHA_HORIZONS_MS,
 ) -> dict[int, np.ndarray]:
     """Strictly causal signed trade volume imbalance over ``(t_k - H, t_k]``.
 
@@ -128,13 +124,12 @@ def compute_trade_imbalance_horizons(
 
     cs_buy = np.zeros(nt + 1, dtype=np.float64)
     cs_sell = np.zeros(nt + 1, dtype=np.float64)
-    if nt > 0:
-        np.cumsum(np.where(t_side == 1, t_qty, 0.0), out=cs_buy[1:])
-        np.cumsum(np.where(t_side == -1, t_qty, 0.0), out=cs_sell[1:])
+    np.cumsum(np.where(t_side == 1, t_qty, 0.0), out=cs_buy[1:])
+    np.cumsum(np.where(t_side == -1, t_qty, 0.0), out=cs_sell[1:])
 
     end_idx = np.searchsorted(t_ts, decision_ts, side="right")
     out: dict[int, np.ndarray] = {}
-    for h in horizons_ms:
+    for h in ALPHA_HORIZONS_MS:
         start_idx = np.searchsorted(t_ts, decision_ts - int(h), side="right")
         b_vol = cs_buy[end_idx] - cs_buy[start_idx]
         s_vol = cs_sell[end_idx] - cs_sell[start_idx]
@@ -147,7 +142,6 @@ def compute_trade_imbalance_horizons(
 def compute_mid_return_horizons(
     tape: DayTape,
     decision_ts: np.ndarray,
-    horizons_ms: tuple[int, ...] = ALPHA_HORIZONS_MS,
     *,
     clip_bps: float = 40.0,
 ) -> dict[int, np.ndarray]:
@@ -164,7 +158,7 @@ def compute_mid_return_horizons(
     mid_now = mid[end_safe]
 
     out: dict[int, np.ndarray] = {}
-    for h in horizons_ms:
+    for h in ALPHA_HORIZONS_MS:
         prev_pos = np.searchsorted(q_ts, decision_ts - int(h), side="right") - 1
         valid = end_valid & (prev_pos >= 0)
         prev_safe = np.clip(prev_pos, 0, len(mid) - 1)
@@ -180,7 +174,6 @@ def compute_hawkes_intensity(
     *,
     tau_ms: float = 1_000.0,
     qty_scale: float = 1.0,
-    prior_count: float = 1.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Exact strictly causal bivariate exponential Hawkes intensity at ``decision_ts``.
 
@@ -193,7 +186,6 @@ def compute_hawkes_intensity(
     if tau_ms <= 0.0:
         raise ValueError("tau_ms must be > 0")
     scale = max(float(qty_scale), 1e-12)
-    prior = max(float(prior_count), 1e-6)
     inv_tau = 1.0 / float(tau_ms)
 
     n_dec = len(decision_ts)
@@ -254,7 +246,7 @@ def compute_hawkes_intensity(
         lam_s[k] = ls
 
     tot = lam_b + lam_s
-    imbal = (lam_b - lam_s) / (tot + prior)
+    imbal = (lam_b - lam_s) / (tot + 1.0)  # prior count of 1 shrinks thin flow to 0
     burst = np.log1p(tot)
     return lam_b, lam_s, imbal, burst
 
@@ -264,14 +256,12 @@ def compute_cross_asset_btc_features(
     target_decision_ts: np.ndarray,
     *,
     btc_qty_scale: float,
-    horizons_ms: tuple[int, ...] = ALPHA_HORIZONS_MS,
 ) -> dict[str, np.ndarray]:
     """Strictly causal cross-asset BTC features aligned by ``btc_ts <= target_ts``.
 
     Every timestamp prior to ``btc_tape.quote_ts_ms[0]`` is explicitly zeroed so
     no future BTC quote can ever leak across tape start boundaries.
     """
-    n_dec = len(target_decision_ts)
     q_ts = btc_tape.quote_ts_ms
     raw_pos = np.searchsorted(q_ts, target_decision_ts, side="right") - 1
     valid = raw_pos >= 0
@@ -286,43 +276,23 @@ def compute_cross_asset_btc_features(
         0.0,
     )
 
-    rets = compute_mid_return_horizons(
-        btc_tape, target_decision_ts, horizons_ms, clip_bps=50.0
-    )
-    ofis = compute_cks_ofi(btc_tape, target_decision_ts, horizons_ms)
-    tr_imbs = compute_trade_imbalance_horizons(btc_tape, target_decision_ts, horizons_ms)
+    rets = compute_mid_return_horizons(btc_tape, target_decision_ts, clip_bps=50.0)
+    ofis = compute_cks_ofi(btc_tape, target_decision_ts)
+    tr_imbs = compute_trade_imbalance_horizons(btc_tape, target_decision_ts)
     _, _, h_imb_1s, h_burst_1s = compute_hawkes_intensity(
         btc_tape, target_decision_ts, tau_ms=1_000.0, qty_scale=btc_qty_scale
     )
 
-    # Guard against boundary where n_dec == 0
-    if n_dec == 0:
-        z = np.zeros(0, dtype=np.float64)
-        return {
-            "btc_ret_1s_bps": z,
-            "btc_ret_3s_bps": z,
-            "btc_ret_10s_bps": z,
-            "btc_ofi_1s": z,
-            "btc_ofi_3s": z,
-            "btc_ofi_10s": z,
-            "btc_trade_imb_1s": z,
-            "btc_trade_imb_3s": z,
-            "btc_trade_imb_10s": z,
-            "btc_l1_imbal": z,
-            "btc_hawkes_imb_1s": z,
-            "btc_hawkes_burst_1s": z,
-        }
-
     return {
-        "btc_ret_1s_bps": rets[horizons_ms[0]],
-        "btc_ret_3s_bps": rets[horizons_ms[1]],
-        "btc_ret_10s_bps": rets[horizons_ms[2]],
-        "btc_ofi_1s": ofis[horizons_ms[0]],
-        "btc_ofi_3s": ofis[horizons_ms[1]],
-        "btc_ofi_10s": ofis[horizons_ms[2]],
-        "btc_trade_imb_1s": tr_imbs[horizons_ms[0]],
-        "btc_trade_imb_3s": tr_imbs[horizons_ms[1]],
-        "btc_trade_imb_10s": tr_imbs[horizons_ms[2]],
+        "btc_ret_1s_bps": rets[ALPHA_HORIZONS_MS[0]],
+        "btc_ret_3s_bps": rets[ALPHA_HORIZONS_MS[1]],
+        "btc_ret_10s_bps": rets[ALPHA_HORIZONS_MS[2]],
+        "btc_ofi_1s": ofis[ALPHA_HORIZONS_MS[0]],
+        "btc_ofi_3s": ofis[ALPHA_HORIZONS_MS[1]],
+        "btc_ofi_10s": ofis[ALPHA_HORIZONS_MS[2]],
+        "btc_trade_imb_1s": tr_imbs[ALPHA_HORIZONS_MS[0]],
+        "btc_trade_imb_3s": tr_imbs[ALPHA_HORIZONS_MS[1]],
+        "btc_trade_imb_10s": tr_imbs[ALPHA_HORIZONS_MS[2]],
         "btc_l1_imbal": l1_imb,
         "btc_hawkes_imb_1s": h_imb_1s,
         "btc_hawkes_burst_1s": h_burst_1s,
@@ -356,15 +326,14 @@ def build_causal_alpha_features(
     btc_tape: DayTape | None = None,
     btc_qty_scale: float = 1.0,
     include_cross_asset_btc: bool = False,
-    horizons_ms: tuple[int, ...] = ALPHA_HORIZONS_MS,
 ) -> AlphaFeatureBundle:
     """Build strictly causal own-asset (+ optional BTC lead-lag) features."""
     ts = index.decision_ts
     tape = index.tape
 
-    own_ofi = compute_cks_ofi(tape, ts, horizons_ms)
-    own_tr_imb = compute_trade_imbalance_horizons(tape, ts, horizons_ms)
-    own_ret = compute_mid_return_horizons(tape, ts, horizons_ms, clip_bps=40.0)
+    own_ofi = compute_cks_ofi(tape, ts)
+    own_tr_imb = compute_trade_imbalance_horizons(tape, ts)
+    own_ret = compute_mid_return_horizons(tape, ts, clip_bps=40.0)
     lb1, ls1, h_imb_1s, h_burst_1s = compute_hawkes_intensity(
         tape, ts, tau_ms=1_000.0, qty_scale=own_qty_scale
     )
@@ -375,17 +344,11 @@ def build_causal_alpha_features(
     own_cols = [
         index.l1_imbalance,
         np.clip(index.microprice_skew_bps, -5.0, 5.0),
-        own_ofi[horizons_ms[0]],
-        own_ofi[horizons_ms[1]],
-        own_ofi[horizons_ms[2]],
-        own_tr_imb[horizons_ms[0]],
-        own_tr_imb[horizons_ms[1]],
-        own_tr_imb[horizons_ms[2]],
+        *(own_ofi[h] for h in ALPHA_HORIZONS_MS),
+        *(own_tr_imb[h] for h in ALPHA_HORIZONS_MS),
         h_imb_1s,
         h_imb_5s,
-        own_ret[horizons_ms[0]],
-        own_ret[horizons_ms[1]],
-        own_ret[horizons_ms[2]],
+        *(own_ret[h] for h in ALPHA_HORIZONS_MS),
     ]
 
     legacy_feats = compute_causal_feature_streams(index)["alpha_x"]
@@ -396,7 +359,7 @@ def build_causal_alpha_features(
                 f"btc_tape is required when include_cross_asset_btc=True ({tape.symbol})"
             )
         btc_f = compute_cross_asset_btc_features(
-            btc_tape, ts, btc_qty_scale=btc_qty_scale, horizons_ms=horizons_ms
+            btc_tape, ts, btc_qty_scale=btc_qty_scale
         )
         btc_cols = [btc_f[name] for name in BTC_LEADLAG_FEATURE_NAMES]
         mat = np.column_stack(own_cols + btc_cols)
@@ -475,7 +438,6 @@ class MicrostructureAlphaModel:
     symbol: str
     train_dates: tuple[str, ...]
     use_cross_asset_btc: bool
-    horizons_ms: tuple[int, ...]
     target_horizon_s: float
     ridge_lambda: float
     own_qty_scale: float
@@ -500,7 +462,6 @@ class MicrostructureAlphaModel:
             btc_tape=btc_tape if self.use_cross_asset_btc else None,
             btc_qty_scale=self.btc_qty_scale,
             include_cross_asset_btc=self.use_cross_asset_btc,
-            horizons_ms=self.horizons_ms,
         )
 
     def build_day_signals(
@@ -624,7 +585,6 @@ def fit_microstructure_alpha_model(
     btc_train_tapes: list[DayTape] | None = None,
     target_horizon_s: float = 5.0,
     ridge_lambda: float = 2_000.0,
-    horizons_ms: tuple[int, ...] = ALPHA_HORIZONS_MS,
 ) -> MicrostructureAlphaModel:
     """Fit cross-asset lead-lag + multi-horizon OFI + Hawkes alpha strictly on Train."""
     if not train_indices:
@@ -677,7 +637,6 @@ def fit_microstructure_alpha_model(
             btc_tape=b_tape,
             btc_qty_scale=btc_qty_scale,
             include_cross_asset_btc=use_btc,
-            horizons_ms=horizons_ms,
         )
         feature_names = bundle.feature_names
         own_burst_list.append(bundle.own_hawkes_burst_1s)
@@ -757,7 +716,6 @@ def fit_microstructure_alpha_model(
         symbol=symbol,
         train_dates=train_dates,
         use_cross_asset_btc=use_btc,
-        horizons_ms=horizons_ms,
         target_horizon_s=float(target_horizon_s),
         ridge_lambda=float(ridge_lambda),
         own_qty_scale=own_qty_scale,
@@ -929,7 +887,7 @@ def alpha_model_to_dict(model: MicrostructureAlphaModel) -> dict[str, object]:
         "symbol": model.symbol,
         "train_dates": list(model.train_dates),
         "use_cross_asset_btc": model.use_cross_asset_btc,
-        "horizons_ms": list(model.horizons_ms),
+        "horizons_ms": list(ALPHA_HORIZONS_MS),
         "target_horizon_s": model.target_horizon_s,
         "ridge_lambda": model.ridge_lambda,
         "own_qty_scale": model.own_qty_scale,

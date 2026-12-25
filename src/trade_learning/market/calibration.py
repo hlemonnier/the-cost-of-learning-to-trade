@@ -85,10 +85,6 @@ def compute_causal_feature_streams(index: ReplayIndex) -> dict[str, np.ndarray]:
     )
     return {
         "sigma_10s_bps": sigma_10s,
-        "ewma_ofi_5s": ewma_ofi_5s,
-        "ewma_ret_3s": ewma_ret_3s,
-        "ewma_sweep_5s": ewma_sweep_5s,
-        "ewma_impact_5s": ewma_impact_5s,
         "hmm_obs": obs,
         "alpha_x": alpha_x,
     }
@@ -108,7 +104,6 @@ def _virtual_depth_fill_stats(
     fwd_sell = index._fwd_min_sell_px
     fwd_buy = index._fwd_max_buy_px
     n = len(mid)
-    dt_s = index.decision_interval_ms / 1_000.0
 
     # Pre-index future midpoints at decision_ts[k] + decision_interval_ms + horizon
     tape = index.tape
@@ -125,7 +120,6 @@ def _virtual_depth_fill_stats(
     fill_counts = np.zeros(len(depths_bps), dtype=np.float64)
     side_opps = float(2 * n)
     mk_sums = np.zeros((len(depths_bps), len(horizons_ms)), dtype=np.float64)
-    mk_cnts = np.zeros(len(depths_bps), dtype=np.float64)
 
     # Also return step-level BBO-touch fill indicator and 5s/1s markouts
     bp, ap = index.bid_px, index.ask_px
@@ -157,7 +151,6 @@ def _virtual_depth_fill_stats(
             a_hit = fwd_buy > p_a
         cnt = int(np.sum(b_hit)) + int(np.sum(a_hit))
         fill_counts[di] = float(cnt)
-        mk_cnts[di] = float(cnt)
         for hi, h in enumerate(horizons_ms):
             fm = future_mids[h]
             # Net realized edge vs. fill price (spread capture + post-fill drift)
@@ -166,15 +159,10 @@ def _virtual_depth_fill_stats(
             s_mk = float(np.sum(b_edge[b_hit])) + float(np.sum(a_edge[a_hit]))
             mk_sums[di, hi] = s_mk
 
-    fill_probs = fill_counts / max(side_opps, 1.0)
-    lam = -np.log(np.clip(1.0 - fill_probs, 1e-6, 1.0)) / dt_s
     return {
         "fill_counts": fill_counts,
         "side_opps": side_opps,
-        "fill_probs": fill_probs,
-        "intensity_per_s": lam,
         "mk_sums": mk_sums,
-        "mk_cnts": mk_cnts,
         "touch_fill_count": touch_fill_count,
         "touch_mk_5s": touch_mk_5s,
         "touch_mk_1s": touch_mk_1s,
@@ -359,7 +347,6 @@ class MarketCalibration:
     alpha_train_r2: float
     alpha_cap_bps: float
     # Empirical depth-dependent fill & markout diagnostics from training days
-    depth_grid_bps: tuple[float, ...]
     fill_prob_by_depth: dict[float, float]
     intensity_by_depth: dict[float, float]
     markout_curve_by_depth_bps: dict[float, dict[int, float]]
@@ -424,7 +411,6 @@ def calibrate_on_training_days(
     tot_mk_sums = np.zeros(
         (len(DEPTH_GRID_BPS), len(MARKOUT_HORIZONS_MS)), dtype=np.float64
     )
-    tot_mk_cnts = np.zeros(len(DEPTH_GRID_BPS), dtype=np.float64)
 
     alpha_x_list: list[np.ndarray] = []
     alpha_y_list: list[np.ndarray] = []
@@ -442,7 +428,6 @@ def calibrate_on_training_days(
         tot_fill_counts += vstats["fill_counts"]
         tot_side_opps += float(vstats["side_opps"])
         tot_mk_sums += vstats["mk_sums"]
-        tot_mk_cnts += vstats["mk_cnts"]
 
         feats = compute_causal_feature_streams(idx)
         obs_raw_list.append(feats["hmm_obs"])
@@ -473,7 +458,7 @@ def calibrate_on_training_days(
 
     mk_by_depth: dict[float, dict[int, float]] = {}
     for di, d_bps in enumerate(DEPTH_GRID_BPS):
-        denom = max(float(tot_mk_cnts[di]), 1.0)
+        denom = max(float(tot_fill_counts[di]), 1.0)
         mk_by_depth[d_bps] = {
             h: float(tot_mk_sums[di, hi] / denom)
             for hi, h in enumerate(MARKOUT_HORIZONS_MS)
@@ -569,12 +554,11 @@ def calibrate_on_training_days(
             reg_mk1_std[s] = max(1.0, reg_sigma[s])
 
     # Empirical asymmetry check across 60-second rolling blocks on training data
-    all_mk5 = np.concatenate(touch_mk5_list)
     block = 60
-    n_blocks = len(all_mk5) // block
+    n_blocks = len(all_tmk5) // block
     block_as: list[float] = []
     for b_i in range(n_blocks):
-        seg = all_mk5[b_i * block : (b_i + 1) * block]
+        seg = all_tmk5[b_i * block : (b_i + 1) * block]
         fin = seg[np.isfinite(seg)]
         if len(fin) >= 5:
             block_as.append(float(-np.mean(fin)))
@@ -627,7 +611,6 @@ def calibrate_on_training_days(
         alpha_beta=beta,
         alpha_train_r2=float(r2),
         alpha_cap_bps=alpha_cap,
-        depth_grid_bps=DEPTH_GRID_BPS,
         fill_prob_by_depth={
             d: float(fill_probs[i]) for i, d in enumerate(DEPTH_GRID_BPS)
         },
@@ -657,22 +640,11 @@ class OnlineToxicityFilter:
         self.params = params
         self.dt_s = float(dt_s)
         self.use_private_feedback = bool(use_private_feedback)
-        self._trans = params.trans
-        self._t00, self._t01, self._t02 = (
-            float(params.trans[0, 0]),
-            float(params.trans[0, 1]),
-            float(params.trans[0, 2]),
-        )
-        self._t10, self._t11, self._t12 = (
-            float(params.trans[1, 0]),
-            float(params.trans[1, 1]),
-            float(params.trans[1, 2]),
-        )
-        self._t20, self._t21, self._t22 = (
-            float(params.trans[2, 0]),
-            float(params.trans[2, 1]),
-            float(params.trans[2, 2]),
-        )
+        (
+            (self._t00, self._t01, self._t02),
+            (self._t10, self._t11, self._t12),
+            (self._t20, self._t21, self._t22),
+        ) = params.trans.tolist()
         self._om = tuple(float(v) for v in params.obs_mean)
         self._os = tuple(float(v) for v in params.obs_std)
         self._em = tuple(tuple(float(v) for v in params.emit_mean[s]) for s in range(3))
@@ -894,12 +866,6 @@ class OnlineToxicityFilter:
             self._b0 * self._r_sig[0]
             + self._b1 * self._r_sig[1]
             + self._b2 * self._r_sig[2]
-        )
-
-    @property
-    def expected_kappa_per_bps(self) -> float:
-        return (
-            self._b0 * self._r_k[0] + self._b1 * self._r_k[1] + self._b2 * self._r_k[2]
         )
 
     @property

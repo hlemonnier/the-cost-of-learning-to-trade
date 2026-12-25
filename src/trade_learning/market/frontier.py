@@ -33,6 +33,7 @@ import time
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 
 import matplotlib
@@ -56,6 +57,7 @@ from .backtest import (
     _breakeven_maker_fee_from_rows,
     _calibration_to_dict,
     _compact_rows_to_results,
+    _load_day_worker,
     _private_likelihoods_to_dict,
 )
 from .calibration import (
@@ -88,7 +90,6 @@ from .native import HAS_CPP_EXT
 from .private_feedback import fit_private_likelihood
 from .replay import (
     FillModel,
-    MarketMakingStrategy,
     MarketSnapshot,
     PrivateExecutionFeedback,
     ReplayConfig,
@@ -236,7 +237,6 @@ def build_m3_m4_reservation_schedules(
             inventory_clips=0,
             max_inventory_clips=10,
             clip_qty=1.0,
-            time_remaining_frac=0.0,
         )
         flt.update(snap, empty_fb)
 
@@ -261,7 +261,6 @@ def build_m3_m4_reservation_schedules(
         vol_scale = min(max(vol_ratio, ap.vol_scale_min), ap.vol_scale_max)
         base_inv = gamma_t * (sigma_t * sigma_t) * p.tau_eff_s
 
-        # ---- M3 schedule ----
         m3_base_res[k] = ap.lead_lag_alpha_weight * alpha_bps * vol_scale
         m3_inv_skew[k] = base_inv
         m3_hs[k] = hs_base
@@ -448,17 +447,6 @@ def holdout_dates() -> list[str]:
     """
     start = dt.date(2023, 9, 17)
     return [(start + dt.timedelta(days=6 * i)).isoformat() for i in range(32)]
-
-
-def _run_replay_auto(
-    index: ReplayIndex,
-    strategy: MarketMakingStrategy,
-    cfg: ReplayConfig,
-    *,
-    record_fills: bool = False,
-) -> ReplayResult:
-    """Invoke ``run_replay`` with automatic C++20 backend dispatch."""
-    return run_replay(index, strategy, cfg, backend="auto", record_fills=record_fills)
 
 
 def classify_market_day_regime(
@@ -678,14 +666,6 @@ def evaluate_frontier_cell_from_rows(
     )
 
 
-def _download_worker(args: tuple[str, str, str, int]) -> tuple[str, str, dict]:
-    sym, d, cache_dir, grid_ms = args
-    tape = load_binance_um_day(
-        sym, d, cache_dir=cache_dir, quote_grid_ms=grid_ms, verify_checksum=True
-    )
-    return sym, d, dict(tape.provenance)
-
-
 def _select_validation_hyperparameters(
     val_indices_by_sym: dict[str, list[ReplayIndex]],
     val_signals_by_sym: dict[str, list[DayAlphaSignals]],
@@ -707,7 +687,7 @@ def _select_validation_hyperparameters(
             sigs_list = val_signals_by_sym[sym]
             for idx, sigs in zip(indices, sigs_list):
                 strat = build_extended_strategy_ladder(cal, sigs, params=p)[3]  # B3
-                res = _run_replay_auto(idx, strat, base_cfg)
+                res = run_replay(idx, strat, base_cfg, record_fills=False)
                 daily_pnls.append(res.net_pnl_bps_day)
         score = float(np.mean(daily_pnls))
         gamma_records.append({"gamma": g, "val_b3_mean_bps_day": score})
@@ -754,8 +734,12 @@ def _select_validation_hyperparameters(
                     m4_o = build_extended_strategy_ladder(
                         cal, sigs, params=frozen_params, alpha_params=ap
                     )[7]
-                    cons_pnls.append(_run_replay_auto(idx, m4_c, base_cfg).net_pnl_bps_day)
-                    opt_pnls.append(_run_replay_auto(idx, m4_o, opt_val_cfg).net_pnl_bps_day)
+                    cons_pnls.append(
+                        run_replay(idx, m4_c, base_cfg, record_fills=False).net_pnl_bps_day
+                    )
+                    opt_pnls.append(
+                        run_replay(idx, m4_o, opt_val_cfg, record_fills=False).net_pnl_bps_day
+                    )
         c_mean = float(np.mean(cons_pnls))
         o_mean = float(np.mean(opt_pnls))
         # Equal-weight Val composite across conservative & optimistic fill bounds
@@ -1002,7 +986,7 @@ def _oos_day_full_worker(
                 ):
                     res = run_reservation_schedule(idx, sched_m4, cfg, record_fills=False)
                 else:
-                    res = _run_replay_auto(idx, strat, cfg, record_fills=False)
+                    res = run_replay(idx, strat, cfg, record_fills=False)
                 rows.append(_result_to_frontier_row(res))
             rows.append(
                 _result_to_frontier_row(run_reservation_schedule(idx, sched_m5, cfg))
@@ -1019,8 +1003,6 @@ def _aggregate_ic_day_records(
     reports: list[AlphaICReport] = []
     for sym in symbols:
         sym_recs = [r for r in day_ic_list if r["symbol"] == sym]
-        if not sym_recs:
-            continue
         sig_names = sorted(sym_recs[0]["ic"].keys())  # type: ignore[union-attr]
         for sig_name in sig_names:
             for h in IC_EVAL_HORIZONS_MS:
@@ -1234,7 +1216,6 @@ def generate_multi_regime_figures(
     colors = {
         "B3_AdaptiveEWMA_CJ": "#f59e0b",
         "M1_PublicHMM_CJ": "#0f766e",
-        "M2_ExecFeedbackHMM_CJ": "#dc2626",
         "M3_LeadLagHMM_CJ": "#2563eb",
         "M4_AsymSkewLeadLagHMM_CJ": "#7c3aed",
         M5_NAME: "#111827",
@@ -1242,7 +1223,6 @@ def generate_multi_regime_figures(
     labels = {
         "B3_AdaptiveEWMA_CJ": "B3 EWMA-CJ",
         "M1_PublicHMM_CJ": "M1 Public HMM",
-        "M2_ExecFeedbackHMM_CJ": "M2 Pub+Priv HMM",
         "M3_LeadLagHMM_CJ": "M3 Lead-Lag HMM",
         "M4_AsymSkewLeadLagHMM_CJ": "M4 Asym-Skew HMM",
         M5_NAME: "M5 Fill Edge",
@@ -1258,78 +1238,46 @@ def generate_multi_regime_figures(
     dates_sorted = sorted(df_cons["date"].unique())
     x_d = np.arange(len(dates_sorted))
 
-    def _shade_regimes(ax: plt.Axes) -> None:
-        for di, d in enumerate(dates_sorted):
-            reg = str(regime_meta.get(d, {}).get("regime", "calm"))
-            if reg == "crash":
-                ax.axvspan(di - 0.45, di + 0.45, color="#fecaca", alpha=0.45, zorder=0)
-            elif reg == "trend_squeeze":
-                ax.axvspan(di - 0.45, di + 0.45, color="#fef3c7", alpha=0.35, zorder=0)
-
-    # Panel A: Conservative 50ms 0-bps 32-day Cumulative Portfolio PnL
-    _shade_regimes(ax_tl)
-    for st in FRONTIER_STRATEGIES:
-        sub = df_cons[df_cons["strategy"] == st]
-        if sub.empty:
-            continue
-        day_m = sub.groupby("date")["net_pnl_bps_day"].mean().reindex(dates_sorted)
-        ax_tl.plot(
-            x_d,
-            np.cumsum(day_m.to_numpy(dtype=float)),
-            linewidth=2.0,
-            marker="o",
-            markersize=2.6,
-            color=colors[st],
-            label=labels[st],
-        )
-    ax_tl.axhline(0.0, color="#111827", linestyle="--", linewidth=0.8)
+    shades = {"crash": ("#fecaca", 0.45), "trend_squeeze": ("#fef3c7", 0.35)}
     step_t = max(1, len(dates_sorted) // 6)
-    ax_tl.set_xticks(x_d[::step_t])
-    ax_tl.set_xticklabels([dates_sorted[i][5:] for i in x_d[::step_t]], rotation=20)
-    ax_tl.set_ylabel("Cumulative PnL (bps of capital)")
-    ax_tl.set_title("A. 32-Day OOS Cumulative PnL (Conservative, 50 ms, 0 bps)")
-    ax_tl.legend(frameon=False, fontsize=8.0, loc="lower left")
 
-    # Panel B: Optimistic 50ms 0-bps 32-day Cumulative Portfolio PnL (Zero-Fee Profitability!)
-    _shade_regimes(ax_tr)
-    for st in FRONTIER_STRATEGIES:
-        sub = df_opt[df_opt["strategy"] == st]
-        if sub.empty:
-            continue
-        day_m = sub.groupby("date")["net_pnl_bps_day"].mean().reindex(dates_sorted)
-        ax_tr.plot(
-            x_d,
-            np.cumsum(day_m.to_numpy(dtype=float)),
-            linewidth=2.0,
-            marker="o",
-            markersize=2.6,
-            color=colors[st],
-            label=labels[st],
-        )
-    ax_tr.axhline(0.0, color="#111827", linestyle="--", linewidth=0.8)
-    ax_tr.set_xticks(x_d[::step_t])
-    ax_tr.set_xticklabels([dates_sorted[i][5:] for i in x_d[::step_t]], rotation=20)
-    ax_tr.set_ylabel("Cumulative PnL (bps of capital)")
-    ax_tr.set_title("B. OOS Cumulative PnL (Queue-Priority, 50 ms, 0 bps)")
-    ax_tr.legend(frameon=False, fontsize=8.0, loc="lower left")
+    # Panels A and B: 32-day cumulative portfolio PnL at 50 ms and 0 bps, by fill model
+    for ax, df, title in (
+        (ax_tl, df_cons, "A. 32-Day OOS Cumulative PnL (Conservative, 50 ms, 0 bps)"),
+        (ax_tr, df_opt, "B. OOS Cumulative PnL (Queue-Priority, 50 ms, 0 bps)"),
+    ):
+        for di, d in enumerate(dates_sorted):
+            if regime_meta[d]["regime"] in shades:
+                color, alpha = shades[regime_meta[d]["regime"]]
+                ax.axvspan(di - 0.45, di + 0.45, color=color, alpha=alpha, zorder=0)
+        for st in FRONTIER_STRATEGIES:
+            sub = df[df["strategy"] == st]
+            day_m = sub.groupby("date")["net_pnl_bps_day"].mean().reindex(dates_sorted)
+            ax.plot(
+                x_d,
+                np.cumsum(day_m.to_numpy(dtype=float)),
+                linewidth=2.0,
+                marker="o",
+                markersize=2.6,
+                color=colors[st],
+                label=labels[st],
+            )
+        ax.axhline(0.0, color="#111827", linestyle="--", linewidth=0.8)
+        ax.set_xticks(x_d[::step_t])
+        ax.set_xticklabels([d[5:] for d in dates_sorted[::step_t]], rotation=20)
+        ax.set_ylabel("Cumulative PnL (bps of capital)")
+        ax.set_title(title)
+        ax.legend(frameon=False, fontsize=8.0, loc="lower left")
 
     # Panel C: Regime-Stratified OOS Daily PnL (Conservative 50ms 0bp)
-    n_crash = sum(
-        1 for d in dates_sorted if regime_meta.get(d, {}).get("regime") == "crash"
-    )
-    n_trend = sum(
-        1
-        for d in dates_sorted
-        if regime_meta.get(d, {}).get("regime") == "trend_squeeze"
-    )
-    n_calm = sum(
-        1 for d in dates_sorted if regime_meta.get(d, {}).get("regime") == "calm"
+    crash, trend, calm = (
+        [d for d in dates_sorted if regime_meta[d]["regime"] == reg] for reg in REGIME_ORDER
     )
     reg_buckets = [
-        ("crash", f"Crash\n({n_crash}d)"),
-        ("trend_squeeze", f"Trend/Squeeze\n({n_trend}d)"),
-        ("calm", f"Calm\n({n_calm}d)"),
-        ("all", f"All OOS\n({len(dates_sorted)}d)"),
+        (f"Crash\n({len(crash)}d)", crash),
+        (f"Trend/Squeeze\n({len(trend)}d)", trend),
+        (f"Calm\n({len(calm)}d)", calm),
+        (f"All OOS\n({len(dates_sorted)}d)", dates_sorted),
     ]
     x_r = np.arange(len(reg_buckets))
     w = 0.16
@@ -1338,14 +1286,8 @@ def generate_multi_regime_figures(
         day_s = sub.groupby("date")["net_pnl_bps_day"].mean()
         means: list[float] = []
         errs: list[float] = []
-        for rk, _ in reg_buckets:
-            if rk == "all":
-                vals = day_s.to_numpy(dtype=float)
-            else:
-                r_dates = [
-                    d for d in dates_sorted if regime_meta.get(d, {}).get("regime") == rk
-                ]
-                vals = day_s.reindex(r_dates).dropna().to_numpy(dtype=float)
+        for _, r_dates in reg_buckets:
+            vals = day_s[r_dates].to_numpy(dtype=float)
             means.append(float(np.mean(vals)) if len(vals) > 0 else 0.0)
             se = float(np.sqrt(newey_west_mean_var(vals))) if len(vals) > 1 else 0.0
             errs.append(1.96 * se)
@@ -1362,7 +1304,7 @@ def generate_multi_regime_figures(
         )
     ax_bl.axhline(0.0, color="#111827", linewidth=0.9)
     ax_bl.set_xticks(x_r)
-    ax_bl.set_xticklabels([lbl for _, lbl in reg_buckets])
+    ax_bl.set_xticklabels([lbl for lbl, _ in reg_buckets])
     ax_bl.set_ylabel("Mean OOS Daily PnL (bps/day, 95% HAC CI)")
     ax_bl.set_title("C. Regime-Stratified OOS Daily PnL (Conservative 50 ms)")
     ax_bl.legend(frameon=False, fontsize=7.6, loc="lower right")
@@ -1485,50 +1427,26 @@ def generate_multi_regime_figures(
 
     # Panel C: Strategy comparison across latency at two key operating points
     for st in FRONTIER_STRATEGIES:
-        xs_c, ys_c = [], []
-        xs_o, ys_o = [], []
-        for lat in lats:
-            mc = [
+        for fm, fee, point, style in (
+            ("optimistic", 0.0, "Opt, 0bp", {"marker": "o", "linewidth": 2.0}),
+            (
+                "conservative",
+                -1.0,
+                "Cons, -1bp",
+                {"marker": "s", "linewidth": 1.5, "linestyle": "--", "alpha": 0.80},
+            ),
+        ):
+            line = [
                 c
                 for c in frontier_cells
-                if c.strategy == st
-                and c.fill_model == "conservative"
-                and c.latency_ms == lat
-                and abs(c.maker_fee_bps - (-1.0)) < 1e-9
+                if c.strategy == st and c.fill_model == fm and c.maker_fee_bps == fee
             ]
-            mo = [
-                c
-                for c in frontier_cells
-                if c.strategy == st
-                and c.fill_model == "optimistic"
-                and c.latency_ms == lat
-                and abs(c.maker_fee_bps - 0.0) < 1e-9
-            ]
-            if mc:
-                xs_c.append(lat)
-                ys_c.append(mc[0].net_pnl_bps_notional)
-            if mo:
-                xs_o.append(lat)
-                ys_o.append(mo[0].net_pnl_bps_notional)
-        if xs_o:
             ax_lat.plot(
-                xs_o,
-                ys_o,
-                marker="o",
-                linewidth=2.0,
+                [c.latency_ms for c in line],
+                [c.net_pnl_bps_notional for c in line],
                 color=colors[st],
-                label=f"{labels[st]} (Opt, 0bp)",
-            )
-        if xs_c:
-            ax_lat.plot(
-                xs_c,
-                ys_c,
-                marker="s",
-                linewidth=1.5,
-                linestyle="--",
-                alpha=0.80,
-                color=colors[st],
-                label=f"{labels[st]} (Cons, -1bp)",
+                label=f"{labels[st]} ({point})",
+                **style,
             )
     ax_lat.axhline(0.0, color="#111827", linestyle=":", linewidth=1.0)
     ax_lat.set_xlabel("Order / cancel latency (ms)")
@@ -1626,7 +1544,9 @@ def run_multi_regime_frontier_study(
         flush=True,
     )
     with ThreadPoolExecutor(max_workers=max_download_workers) as pool:
-        for i_dl, (sym, d, prov) in enumerate(pool.map(_download_worker, dl_jobs), 1):
+        for i_dl, (sym, d, prov) in enumerate(
+            pool.map(partial(_load_day_worker, load_binance_um_day), dl_jobs), 1
+        ):
             provenance[f"{sym}_{d}"] = prov
             if i_dl % 30 == 0 or i_dl == len(dl_jobs):
                 print(
@@ -1908,8 +1828,6 @@ def run_multi_regime_frontier_study(
         for sa, sb in contrast_pairs:
             ra = [r for r in res_all if r.strategy == sa]
             rb = [r for r in res_all if r.strategy == sb]
-            if not ra or not rb:
-                continue
             contrasts.append(
                 paired_strategy_contrast(
                     ra, rb, scope=f"portfolio_all_{fill_lbl}", cluster_by_date=True
@@ -1926,12 +1844,11 @@ def run_multi_regime_frontier_study(
             for sym in symbols:
                 ra_s = [r for r in ra if r.symbol == sym]
                 rb_s = [r for r in rb if r.symbol == sym]
-                if ra_s and rb_s:
-                    contrasts.append(
-                        paired_strategy_contrast(
-                            ra_s, rb_s, scope=f"{sym}_{fill_lbl}", cluster_by_date=False
-                        )
+                contrasts.append(
+                    paired_strategy_contrast(
+                        ra_s, rb_s, scope=f"{sym}_{fill_lbl}", cluster_by_date=False
                     )
+                )
             for reg in REGIME_ORDER:
                 r_dates = {
                     d for d, m in regime_meta.items() if m["regime"] == reg
@@ -1952,10 +1869,8 @@ def run_multi_regime_frontier_study(
         holdout_rows, symbols, (base_cons_cfg, base_opt_cfg), contrast_pairs
     )
 
-    # Standalone OOS predictive IC reports
     ic_reports = _aggregate_ic_day_records(day_ic_list, symbols)
 
-    # Exact Breakeven Frontier across (strategy x fill_model x latency x maker_fee)
     frontier_cells: list[FrontierCell] = []
     for st in FRONTIER_STRATEGIES:
         for fm in FRONTIER_FILL_MODELS:
@@ -1967,8 +1882,6 @@ def run_multi_regime_frontier_study(
                     and r["fill_model"] == fm
                     and int(r["latency_ms"]) == int(lat)
                 ]
-                if not sub_rows:
-                    continue
                 for mf in FRONTIER_MAKER_FEES_BPS:
                     frontier_cells.append(
                         evaluate_frontier_cell_from_rows(
@@ -2076,21 +1989,10 @@ def run_multi_regime_frontier_study(
         default=0.0,
     )
 
-    # Identify exact breakeven crossing summary (every cell is stored in cells)
-    breakeven_thresholds: dict[str, dict[str, float]] = {}
-    for st in FRONTIER_STRATEGIES:
-        breakeven_thresholds[st] = {}
-        for fm in FRONTIER_FILL_MODELS:
-            sub = [
-                c
-                for c in frontier_cells
-                if c.strategy == st
-                and c.fill_model == fm
-                and c.latency_ms == base_latency_ms
-                and abs(c.maker_fee_bps) < 1e-9
-            ]
-            if sub:
-                breakeven_thresholds[st][fm] = sub[0].breakeven_maker_fee_bps
+    breakeven_thresholds: dict[str, dict[str, float]] = {st: {} for st in FRONTIER_STRATEGIES}
+    for c in frontier_cells:
+        if c.latency_ms == base_latency_ms and c.maker_fee_bps == 0.0:
+            breakeven_thresholds[c.strategy][c.fill_model] = c.breakeven_maker_fee_bps
 
     sha_all_verified = all(
         bool(p.get("checksum_verified", False)) for p in provenance.values()

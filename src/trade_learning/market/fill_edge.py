@@ -44,7 +44,6 @@ _STATE_FEATURES: tuple[str, ...] = (
 class FillEdgeModel:
     """Train-fitted ridge for the edge of a touch fill, for one fill model."""
 
-    symbol: str
     fill_model: FillModel
     train_dates: tuple[str, ...]
     latency_ms: int
@@ -169,8 +168,6 @@ def fit_fill_edge_model(
 
     ``alpha_model`` supplies the frozen Train trade-size scales of the features.
     """
-    if not train_indices:
-        raise ValueError("fit_fill_edge_model requires >= 1 train index")
     if alpha_model.use_cross_asset_btc and (
         btc_train_tapes is None or len(btc_train_tapes) != len(train_indices)
     ):
@@ -202,7 +199,6 @@ def fit_fill_edge_model(
         raise ValueError("The touch quoter was never filled on the Train days")
     beta = _solve_standardized_ridge(gram, moment, ridge_lambda)
     return FillEdgeModel(
-        symbol=train_indices[0].tape.symbol,
         fill_model=fill_model,
         train_dates=tuple(index.tape.date for index in train_indices),
         latency_ms=int(latency_ms),

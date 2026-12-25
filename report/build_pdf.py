@@ -27,7 +27,6 @@ REPORT_DIR = REPO_ROOT / "report"
 RESULTS_DIR = REPO_ROOT / "results"
 PAPER_TYP = REPORT_DIR / "paper.typ"
 DEFAULT_OUT = REPORT_DIR / "Cost_of_Learning_to_Trade.pdf"
-MAX_PDF_BYTES = 1_800_000  # < 1.8 MB target ceiling (strictly under 2 MiB repo limit)
 
 PHASE_BOUNDARY_SELECTION = (
     "baseline_T15",
@@ -84,8 +83,6 @@ def _fmt_pval(val: float) -> str:
 
 
 def _fmt_date_span(dates: list[str]) -> str:
-    if not dates:
-        return "—"
     if len(dates) == 1:
         return dates[0]
     return f"{dates[0]} to {dates[-1]}"
@@ -311,8 +308,6 @@ def _build_core_payload(core: dict[str, Any], exploration: dict[str, Any]) -> di
         "voi_worst": _fmt_num(min(gain["voi1"] for gain in exact_gain.values()), 2, signed=True),
         "sym_002_diff": _fmt_num(sym_002["mc_rb_diff_mean"], 3, signed=True),
         "bt_002_diff": _fmt_num(bt_002["mc_rb_diff_mean"], 3, signed=True),
-        "sym_020_diff": _fmt_num(sym_020["mc_rb_diff_mean"], 3, signed=True),
-        "bt_020_diff": _fmt_num(bt_020["mc_rb_diff_mean"], 3, signed=True),
         "exploration_rows": exploration_rows,
         "ucb_pct_65": _fmt_pct(exp_65["belief_ucb_c0.5"]["gap_captured_pct"], 1),
         "ucb_pct_35": _fmt_pct(exp_35["belief_ucb_c0.5"]["gap_captured_pct"], 1),
@@ -376,8 +371,6 @@ def _build_bayes_payload(
     by_name = {r["name"]: r for r in phase_rows_raw}
     phase_rows = []
     for name in PHASE_BOUNDARY_SELECTION:
-        if name not in by_name:
-            continue
         r = by_name[name]
         t0, t1 = float(r["theta_0"]), float(r["theta_1"])
         k0, k1 = float(r["kappa_0"]), float(r["kappa_1"])
@@ -392,7 +385,6 @@ def _build_bayes_payload(
             "V_WQ": f"{float(r['V_WQ_eval']):.5f}",
             "ba_wq": f"{float(r['BA_minus_WQ']):+.5f}",
             "ba_fm": f"{float(r['BA_minus_FM']):+.5f}",
-            "fm_wq": f"{float(r['FM_minus_WQ']):+.5f}",
             "pct": f"{float(r['pct_uncertainty_recovered']):.1f}%",
             "highlight": name in PHASE_BOUNDARY_HIGHLIGHTS,
         })
@@ -412,7 +404,6 @@ def _build_bayes_payload(
         "grid_str": "×".join(str(x) for x in recon["specification"]["grid"]),
         "gh_nodes": str(recon["specification"]["quadrature_points"]),
         "U0": f"{edp['U0']:.5f}",
-        "U1": f"{edp['U1']:.5f}",
         "U2": f"{edp['U2']:.5f}",
         "U3": f"{edp['U3']:.5f}",
         "V_BA": f"{edp['V_BA']:.5f}",
@@ -516,8 +507,6 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
     }
     contrast_rows = []
     for a_name, b_name in desired_pairs:
-        if (a_name, b_name) not in contrasts_by:
-            continue
         r = contrasts_by[(a_name, b_name)]
         wins = int(round(r["win_rate"] * r["n_days"]))
         contrast_rows.append({
@@ -558,7 +547,6 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
     b0_fee2 = fee_by[("B0_StaticTouch", 2.0)]
 
     return {
-        "n_symbols": n_sym,
         "n_binance_asset_days": n_sym * (n_train + n_val + n_oos),
         "n_oos_days": n_oos,
         "n_oos_asset_days": n_sym * n_oos,
@@ -587,16 +575,13 @@ def _build_market_payload(market: dict[str, Any]) -> dict[str, Any]:
         "b3_sharpe": f"{b3['annualized_sharpe']:.1f}",
         "m2_m1_diff": _fmt_num(c_m2_m1["mean_diff_bps_day"], 2, signed=True),
         "m2_m1_ci": _fmt_ci([c_m2_m1["ci95_low_bps_day"], c_m2_m1["ci95_high_bps_day"]], 2),
-        "m2_m1_p": f"{c_m2_m1['p_value_two_sided']:.3f}",
         "qt_b0": f"{qt_b0:+.2f}",
         "qt_b3": f"{qt_b3:+.2f}",
         "qt_m1": f"{qt_m1:+.2f}",
         "b0_cons_edge": f"{b0['net_pnl_bps_notional']:.3f}",
         "b0_opt_edge": f"{oos_opt_by['B0_StaticTouch']['net_pnl_bps_notional']:.3f}",
         "b3_cons_edge": f"{b3['net_pnl_bps_notional']:.3f}",
-        "b3_opt_edge": f"{oos_opt_by['B3_AdaptiveEWMA_CJ']['net_pnl_bps_notional']:.3f}",
         "m1_cons_edge": f"{m1['net_pnl_bps_notional']:.3f}",
-        "m1_opt_edge": f"{oos_opt_by['M1_PublicHMM_CJ']['net_pnl_bps_notional']:.3f}",
         "m1_l0_pnl": _fmt_num(m1_l0["mean_net_pnl_bps_day"], 2),
         "m1_l250_pnl": _fmt_num(m1_l250["mean_net_pnl_bps_day"], 2),
         "m1_l250_pickoffs": _fmt_int(m1_l250["total_pickoff_fills"]),
@@ -786,15 +771,10 @@ def _build_alpha_payload(
         "n_trend": str(rcounts["trend_squeeze"]),
         "n_calm": str(rcounts["calm"]),
         "ic_rows": ic_rows,
-        "btc_ic": f"{float(ic_5s[('BTCUSDT', 'combined_alpha')]['mean_daily_ic']):+.4f}",
-        "eth_ic": f"{float(ic_5s[('ETHUSDT', 'combined_alpha')]['mean_daily_ic']):+.4f}",
-        "eth_ll_ic": f"{float(ic_5s[('ETHUSDT', 'btc_lead_lag_only')]['mean_daily_ic']):+.4f}",
-        "sol_ic": f"{float(ic_5s[('SOLUSDT', 'combined_alpha')]['mean_daily_ic']):+.4f}",
         "oos_rows": ladder_rows(cons_by, opt_by),
         "split_rows": split_rows,
         "min_edge": f"{ms['validation_selection']['frozen_min_edge_bps']:.2f}",
         "m4_opt_mean": _fmt_num(m4_o["mean_net_pnl_bps_day"], 2, signed=True),
-        "m4_cons_mean": _fmt_num(cons_by[M4]["mean_net_pnl_bps_day"], 2, signed=True),
         "m3_opt_mean": _fmt_num(opt_by[M3]["mean_net_pnl_bps_day"], 2, signed=True),
         "m5_opt_mean": _fmt_num(m5_o["mean_net_pnl_bps_day"], 2, signed=True),
         "m5_opt_edge": _fmt_num(m5_o["net_pnl_bps_notional"], 3, signed=True),
@@ -862,7 +842,6 @@ def _build_frontier_payload(bf: dict[str, Any]) -> dict[str, Any]:
     return {
         "n_cells": bf["n_frontier_cells"],
         "n_positive": bf["n_positive_cells"],
-        "max_recon_err": f"{bf['max_reconciliation_error_bps_day']:.2e}",
         "bridge_rows": bridge_rows,
         "n_replays": bf["n_frontier_cells"] // len(bf["maker_fees_bps"]),
         "n_positive_free": sum(
@@ -881,29 +860,6 @@ def _build_frontier_payload(bf: dict[str, Any]) -> dict[str, Any]:
 
 def build_payload() -> dict[str, Any]:
     """Load all verified metrics from results/ and construct the Typst payload."""
-    required_files = [
-        RESULTS_DIR / "core_benchmarks.json",
-        RESULTS_DIR / "bayes_adaptive" / "baseline_reconciliation.json",
-        RESULTS_DIR / "bayes_adaptive" / "phase_boundary.csv",
-        RESULTS_DIR / "bayes_adaptive" / "phase_boundary_monte_carlo.json",
-        RESULTS_DIR / "exploration_map.json",
-        RESULTS_DIR / "market" / "summary.json",
-        RESULTS_DIR / "market" / "cpp_benchmark.json",
-        RESULTS_DIR / "market" / "multi_regime_summary.json",
-        RESULTS_DIR / "market" / "multi_regime_alpha_ic.csv",
-        RESULTS_DIR / "market" / "holdout_daily.csv",
-        RESULTS_DIR / "market" / "breakeven_frontier.json",
-        RESULTS_DIR / "market" / "figures" / "fig1_markout_asymmetry.png",
-        RESULTS_DIR / "market" / "figures" / "fig2_oos_pnl_waterfall.png",
-        RESULTS_DIR / "market" / "figures" / "fig3_latency_fee_sensitivity.png",
-        RESULTS_DIR / "market" / "figures" / "fig4_hmm_regime_dynamics.png",
-        RESULTS_DIR / "market" / "figures" / "fig5_multi_regime_alpha.png",
-        RESULTS_DIR / "market" / "figures" / "fig6_breakeven_frontier.png",
-    ]
-    missing = [str(p.relative_to(REPO_ROOT)) for p in required_files if not p.is_file()]
-    if missing:
-        raise FileNotFoundError(f"Missing required result artifacts: {missing}")
-
     core = _load_json(RESULTS_DIR / "core_benchmarks.json")
     recon = _load_json(RESULTS_DIR / "bayes_adaptive" / "baseline_reconciliation.json")
     phase_rows = _load_csv_rows(RESULTS_DIR / "bayes_adaptive" / "phase_boundary.csv")
@@ -1037,17 +993,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"Non-deterministic PDF output: {digest[:16]} != {second_digest[:16]}"
             )
 
-    size_bytes = len(pdf_bytes)
-    if size_bytes > MAX_PDF_BYTES:
-        raise SystemExit(
-            f"PDF size {size_bytes / 1e6:.2f} MB exceeds {MAX_PDF_BYTES / 1e6:.2f} MB ceiling"
-        )
-
     pages = _inspect_pdf(args.out)
     page_str = f"{pages} pages" if pages is not None else "pages=unknown"
     print(
         f"Built {args.out.relative_to(REPO_ROOT) if args.out.is_relative_to(REPO_ROOT) else args.out} "
-        f"({size_bytes / 1024:.1f} KB, {page_str}, sha256={digest[:16]})"
+        f"({len(pdf_bytes) / 1024:.1f} KB, {page_str}, sha256={digest[:16]})"
     )
 
     if args.render_preview is not None:

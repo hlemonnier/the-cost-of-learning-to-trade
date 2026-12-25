@@ -154,51 +154,11 @@ def feedback_check(solution):
     bonus[finite] = observed[finite]-suppressed[finite]
     mask = active_choice != blind_choice
     loss = np.max(observed, -1)-np.take_along_axis(observed, blind_choice[..., None], -1)[..., 0]
-    examples = []
-    indices = np.argwhere(mask)
-    order = sorted(indices, key=lambda loc: loss[tuple(loc)], reverse=True)[:12]
-    for qi, xi, bi in order:
-        idx = (int(qi), int(xi), int(bi))
-        a, a0 = int(active_choice[idx]), int(blind_choice[idx])
-        examples.append({"remaining": n, "q": int(qi)-solution.qmax,
-                         "x": int(xi)-1, "belief": float(solution.beliefs[bi]),
-                         "active_action": a, "suppressed_action": a0,
-                         "advantage_in_active_Q": float(loss[idx]),
-                         "active_immediate_feedback_bonus": float(bonus[idx+(a,)]),
-                         "suppressed_immediate_feedback_bonus": float(bonus[idx+(a0,)]),
-                         "active_Q": float(observed[idx+(a,)]),
-                         "suppressed_action_active_Q": float(observed[idx+(a0,)])})
-    # A report illustration selected after solving, not a statistical comparison.
-    bi = int(np.argmin(np.abs(solution.beliefs-.75)))
-    b = float(solution.beliefs[bi])
-    idx = (solution.qmax, 1, bi)
-    a, a0 = int(active_choice[idx]), int(blind_choice[idx])
-
-    def zero_state_stage_reward(action):
-        if action >= 9:
-            return -.027
-        total = 0.
-        for side, depth in zip((1, -1), ACTIONS[action]):
-            if depth >= 0:
-                p = 1/(1+math.exp(.3+.7*depth))
-                total += p*(.025+.025*depth-.001)
-                total -= .30*(2*b-1)*solution.theta*normal_pdf(float(ndtri(p)))
-        return total
-
-    illustration = {"selection": "worked state illustration after solving; not a statistical test",
-                    "remaining": n, "q": 0, "x": 0, "belief": b,
-                    "active_action": a, "suppressed_action": a0,
-                    "active_expected_stage_reward": zero_state_stage_reward(a),
-                    "suppressed_expected_stage_reward": zero_state_stage_reward(a0),
-                    "active_Q_advantage": float(loss[idx]),
-                    "active_feedback_bonus": float(bonus[idx+(a,)])}
     return {"same_continuation": "active V[remaining-1] used for both choices",
             "action_differences": int(mask.sum()), "states": int(mask.size),
             "meaningful_differences_above_0.001": int(np.sum(loss > ROBUST_GAP)),
             "maximum_active_score_loss_from_suppressing_feedback": float(np.max(loss)),
-            "minimum_feedback_bonus": float(np.min(bonus[finite])),
-            "economic_illustration": illustration,
-            "examples": examples}
+            "minimum_feedback_bonus": float(np.min(bonus[finite]))}
 
 
 def practical_refinement(output):
@@ -324,8 +284,6 @@ def main():
     parser.add_argument("--practical", action="store_true")
     parser.add_argument("--practical-extra", action="store_true")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--tables-out", type=Path,
-                        help="Optionally persist reduced tables into a new directory; existing artifacts are refused")
     args = parser.parse_args()
     if args.practical_extra:
         return practical_extra_refinement(args.output or ROOT/"outputs/reproduction/practical_refinement.json")
@@ -424,10 +382,6 @@ def main():
     evidence["all_checks_passed"]=all(x["passed"] for x in evidence["checks"].values())
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(json.dumps(evidence,indent=2)+"\n")
-    if not args.quick and args.tables_out:
-        save_control(args.tables_out/"reduced_active",reference)
-        save_control(args.tables_out/"reduced_full",full)
-        save_control(args.tables_out/"reduced_noinfo",noinfo)
     print(json.dumps({"output":str(args.output),"all_checks_passed":evidence["all_checks_passed"],
                       "elapsed_seconds":evidence["elapsed_seconds"],"checks":evidence["checks"]},indent=2))
     if not evidence["all_checks_passed"]:

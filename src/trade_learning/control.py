@@ -76,9 +76,6 @@ class ControlSolution:
     turnpike_gain: float = 0.0
     regime_mode: str = "symmetric"
 
-    def save(self, path):
-        save_control(path, self)
-
     @property
     def stored_horizon(self):
         return int(self.values.shape[0] - 1)
@@ -135,12 +132,6 @@ def _observation_log_outcomes(x, action, theta, nodes, regime_mode="symmetric"):
         yield dq, log_lm, log_lp
 
 
-def _observation_outcomes(x, action, theta, nodes, regime_mode="symmetric"):
-    """Return (inventory change, L_minus(z), L_plus(z)) for every visible outcome."""
-    for dq, log_lm, log_lp in _observation_log_outcomes(x, action, theta, nodes, regime_mode=regime_mode):
-        yield dq, np.exp(log_lm), np.exp(log_lp)
-
-
 def _both_fill_probability(x, bid_depth, ask_depth, theta, nodes, weights):
     """Exact scalar unconditional P(F_bid=1, F_ask=1 | x, depths, theta)."""
     p_bid = float(fill_probability(x, 1, bid_depth))
@@ -181,29 +172,6 @@ def _nonactive_dq_outcomes(x, action, theta, beliefs, nodes, weights, regime_mod
         return ((0, np.full(nb, 1.0 - p, dtype=np.float64)), (1, np.full(nb, p, dtype=np.float64)))
     p = float(fill_probability(x, -1, ask_depth))
     return ((0, np.full(nb, 1.0 - p, dtype=np.float64)), (-1, np.full(nb, p, dtype=np.float64)))
-
-
-def _scalar_dq_outcomes(x, action, theta, nodes, weights):
-    """Exact unconditional (dq, prob) pairs for non-active modes (no belief dependence)."""
-    if action == 0:
-        return ((0, 1.0),)
-    if action >= 9:
-        return ((1 if action == 9 else -1, 1.0),)
-    bid_depth, ask_depth = int(ACTIONS[action, 0]), int(ACTIONS[action, 1])
-    if bid_depth >= 0 and ask_depth >= 0:
-        p_bid = float(fill_probability(x, 1, bid_depth))
-        p_ask = float(fill_probability(x, -1, ask_depth))
-        p_both = _both_fill_probability(x, bid_depth, ask_depth, theta, nodes, weights)
-        return (
-            (0, max(0.0, 1.0 - p_bid - p_ask + 2.0 * p_both)),
-            (1, max(0.0, p_bid - p_both)),
-            (-1, max(0.0, p_ask - p_both)),
-        )
-    if bid_depth >= 0:
-        p = float(fill_probability(x, 1, bid_depth))
-        return ((0, 1.0 - p), (1, p))
-    p = float(fill_probability(x, -1, ask_depth))
-    return ((0, 1.0 - p), (-1, p))
 
 
 def _interpolate_belief_targets(beliefs, target, mass):

@@ -53,8 +53,6 @@ def look_up(path: str) -> Any:
 
 
 def show(value: Any, style: str) -> str:
-    if style == "text":
-        return str(value)
     if style.startswith("abs"):
         text = f"{abs(float(value)):,.{style[3:]}f}"
     elif style.startswith("pct"):

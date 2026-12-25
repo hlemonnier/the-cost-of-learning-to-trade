@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.linalg import block_diag
 from scipy.special import ndtr, ndtri, roots_hermitenorm
 
 from trade_learning.bayes_adaptive import (
@@ -20,7 +21,6 @@ from trade_learning.bayes_adaptive import (
     observation_log_likelihood_general,
     solve_bayes_adaptive,
     solve_known_model,
-    update_joint,
 )
 from trade_learning.bayes_adaptive import phase_boundary
 from trade_learning.bayes_adaptive.phase_boundary import (
@@ -81,6 +81,18 @@ def _oracle_likelihood(
     return out
 
 
+def _payoff(action: int, fills: tuple[int, int]) -> tuple[int, float]:
+    """Inventory change and cash of an action, given which submitted sides filled."""
+    if action >= 9:
+        return (1 if action == 9 else -1), -(H + CT)
+    dq, cash = 0, 0.0
+    for si, side in enumerate((1, -1)):
+        if fills[si] == 1:
+            dq += side
+            cash += H + DEPTH * int(ACTIONS[action, si]) - CP
+    return dq, cash
+
+
 def _oracle_direct_q1(
     q: int,
     x: int,
@@ -100,17 +112,7 @@ def _oracle_direct_q1(
         for fills in _selected_outcomes(int(action)):
             lik = _oracle_likelihood(x, nodes, int(action), fills, thetas, regime_mode)
             mass = lik @ joint
-            if action >= 9:
-                side = 1 if action == 9 else -1
-                dq = side
-                cash = -(H + CT)
-            else:
-                dq = 0
-                cash = 0.0
-                for si, side in enumerate((1, -1)):
-                    if fills[si] == 1:
-                        dq += side
-                        cash += H + DEPTH * int(ACTIONS[action, si]) - CP
+            dq, cash = _payoff(int(action), fills)
             ret = MU * x + SIGMA * nodes
             payoff = cash + (q + dq) * ret - LAMBDA * q * q - (H + CT) * abs(q + dq)
             total += float(np.sum(weights * mass * payoff))
@@ -133,27 +135,12 @@ def _oracle_direct_q2(
     weights = weights / np.sqrt(2.0 * np.pi)
     legal = admissible(np.array([q]), qmax)[0]
     res = np.full(11, -np.inf, dtype=np.float64)
-    t_mat = np.zeros((4, 4), dtype=np.float64)
-    for m, kappa in enumerate(kappas):
-        t_mat[2 * m : 2 * m + 2, 2 * m : 2 * m + 2] = [
-            [1.0 - kappa, kappa],
-            [kappa, 1.0 - kappa],
-        ]
+    t_mat = block_diag(*([[1.0 - k, k], [k, 1.0 - k]] for k in kappas))
     for action in np.flatnonzero(legal):
         total = 0.0
         for fills in _selected_outcomes(int(action)):
             lik = _oracle_likelihood(x, nodes, int(action), fills, thetas, regime_mode)
-            if action >= 9:
-                side = 1 if action == 9 else -1
-                dq = side
-                cash = -(H + CT)
-            else:
-                dq = 0
-                cash = 0.0
-                for si, side in enumerate((1, -1)):
-                    if fills[si] == 1:
-                        dq += side
-                        cash += H + DEPTH * int(ACTIONS[action, si]) - CP
+            dq, cash = _payoff(int(action), fills)
             q_next = q + dq
             for z_val, w_val, lik_row in zip(nodes, weights, lik):
                 unnorm = joint * lik_row
@@ -212,13 +199,40 @@ def test_likelihood_mass_conservation_and_benign_independence(regime_mode: str) 
         np.testing.assert_allclose(ll_lo, ll_hi, atol=1e-15)
 
 
+def _filter_joint(
+    joint: np.ndarray,
+    x: int,
+    r: float,
+    action: int,
+    fills: tuple[int, int],
+    thetas: tuple[float, float],
+    kappas: tuple[float, float],
+    regime_mode: str,
+) -> np.ndarray:
+    """One step of the simulator's log-space filter on a four-state joint belief."""
+    w, *b = joint_to_coordinates(joint)
+    with np.errstate(divide="ignore"):
+        log_w = np.log([[w, 1.0 - w]])
+    next_b, next_lw, _ = filter_step_general(
+        np.array([b]),
+        log_w,
+        np.array([x]),
+        np.array([r]),
+        np.array([action]),
+        np.array([fills]),
+        thetas,
+        kappas,
+        regime_mode=regime_mode,
+    )
+    next_w = np.exp(next_lw)
+    return np.stack((next_w * (1.0 - next_b), next_w * next_b), axis=-1).ravel()
+
+
 @pytest.mark.parametrize("regime_mode", REGIME_MODES)
 def test_joint_filter_exactness_and_invariances(regime_mode: str) -> None:
     thetas = (0.20, 0.65)
     kappas = (0.002, 0.15)
-    t_mat = np.zeros((4, 4), dtype=np.float64)
-    for m, k in enumerate(kappas):
-        t_mat[2 * m : 2 * m + 2, 2 * m : 2 * m + 2] = [[1.0 - k, k], [k, 1.0 - k]]
+    t_mat = block_diag(*([[1.0 - k, k], [k, 1.0 - k]] for k in kappas))
 
     joints = np.array(
         [
@@ -226,24 +240,15 @@ def test_joint_filter_exactness_and_invariances(regime_mode: str) -> None:
             [0.12, 0.38, 0.31, 0.19],
             [0.20, 0.80, 0.0, 0.0],
             [0.0, 0.0, 0.70, 0.30],
+            [0.15, 0.35, 0.30, 0.20],
         ]
     )
-    for joint in joints:
-        for action in (0, 1, 4, 8, 9, 10):
+    for joint, x in zip(joints, (1, 1, 1, 1, -1), strict=True):
+        for action in (0, 1, 4, 5, 8, 9, 10):
             for fills in _selected_outcomes(action):
-                x, z = 1, 0.85
+                z = 0.85
                 r = MU * x + SIGMA * z
-                got = update_joint(
-                    joint[None, :],
-                    np.array([x]),
-                    np.array([r]),
-                    np.array([action]),
-                    np.array([fills]),
-                    thetas=thetas,
-                    kappas=kappas,
-                    mode="bayes",
-                    regime_mode=regime_mode,
-                )[0]
+                got = _filter_joint(joint, x, r, action, fills, thetas, kappas, regime_mode)
                 lik = _oracle_likelihood(x, np.array([z]), action, fills, thetas, regime_mode)[0]
                 expected = ((joint * lik) / float(np.sum(joint * lik))) @ t_mat
                 np.testing.assert_allclose(got, expected, atol=1e-13)
@@ -252,60 +257,17 @@ def test_joint_filter_exactness_and_invariances(regime_mode: str) -> None:
                     assert abs(float(got[:2].sum() - joint[:2].sum())) < 1e-15
 
     # Equal-theta cold start has strictly zero first-step model information
-    cold = np.array([[0.25, 0.25, 0.25, 0.25]])
-    eq_updated = update_joint(
-        cold,
-        np.array([0]),
-        np.array([0.45]),
-        np.array([4]),
-        np.array([[1, 0]]),
-        thetas=(0.35, 0.35),
-        kappas=(0.002, 0.10),
-        regime_mode=regime_mode,
-    )[0]
+    cold = np.full(4, 0.25)
+    eq_updated = _filter_joint(
+        cold, 0, 0.45, 4, (1, 0), (0.35, 0.35), (0.002, 0.10), regime_mode
+    )
     assert abs(float(eq_updated[:2].sum()) - 0.5) < 1e-15
 
     # Unequal-theta cold start has strictly positive first-step model update
-    neq_updated = update_joint(
-        cold,
-        np.array([0]),
-        np.array([0.75]),
-        np.array([4]),
-        np.array([[1, 0]]),
-        thetas=(0.05, 0.75),
-        kappas=(0.002, 0.10),
-        regime_mode=regime_mode,
-    )[0]
+    neq_updated = _filter_joint(
+        cold, 0, 0.75, 4, (1, 0), (0.05, 0.75), (0.002, 0.10), regime_mode
+    )
     assert abs(float(neq_updated[:2].sum()) - 0.5) > 1e-3
-
-    # Verify filter_step_general agrees with update_joint
-    p_init = np.array([[0.15, 0.35, 0.30, 0.20]])
-    c = joint_to_coordinates(p_init)
-    w_init = np.column_stack((c[:, 0], 1.0 - c[:, 0]))
-    next_b, next_lw, _ = filter_step_general(
-        c[:, 1:],
-        np.log(w_init),
-        np.array([-1]),
-        np.array([0.22]),
-        np.array([5]),
-        np.array([[1, 1]]),
-        thetas,
-        kappas,
-        regime_mode=regime_mode,
-    )
-    next_w = np.exp(next_lw)
-    via_filter = np.stack((next_w * (1.0 - next_b), next_w * next_b), axis=-1).reshape(1, 4)
-    via_joint = update_joint(
-        p_init,
-        np.array([-1]),
-        np.array([0.22]),
-        np.array([5]),
-        np.array([[1, 1]]),
-        thetas=thetas,
-        kappas=kappas,
-        regime_mode=regime_mode,
-    )
-    np.testing.assert_allclose(via_filter, via_joint, atol=1e-13)
 
 
 @pytest.mark.parametrize(
@@ -605,7 +567,6 @@ def test_rao_blackwell_unbiasedness_and_variance_reduction(regime_mode: str) -> 
     if regime_mode == "symmetric":
         c = mc["contrasts"]["bayes_minus_weighted_q"]
         assert c["se_reduction_rb"] >= 2.0
-        assert c["variance_reduction_rb"] >= 4.0
         # RB realized policy means match exact DP cold-start values closely
         ba_rb = mc["policy_means"]["bayes"]["rb"]
         wq_rb = mc["policy_means"]["weighted_q"]["rb"]

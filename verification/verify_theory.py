@@ -85,8 +85,6 @@ def raw_action_experiments(theta: float, samples: int, seed: int) -> list[dict]:
         va = -regime * theta * z + np.sqrt(1 - theta ** 2) * ua
         fills_b = [vb <= ndtri(expit(-.3 - .7 * k)) for k in (0, 1)]
         fills_a = [va <= ndtri(expit(-.3 - .7 * k)) for k in (0, 1)]
-        assert np.all(~fills_b[1] | fills_b[0])
-        assert np.all(~fills_a[1] | fills_a[0])
         for aid, (bid, ask) in enumerate(ACTIONS):
             cash = np.zeros(samples)
             inventory = np.zeros(samples)

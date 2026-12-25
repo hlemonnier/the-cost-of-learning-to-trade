@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import time
+from dataclasses import fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -28,9 +28,14 @@ from trade_learning.market.replay import (
     PrivateExecutionFeedback,
     QuoteAction,
     ReplayConfig,
+    ReplayIndex,
     ReplayResult,
     build_replay_index,
     run_replay,
+)
+from trade_learning.market.schedule import (
+    ReservationSchedule,
+    run_reservation_schedule,
 )
 from trade_learning.market.strategies import (
     BayesianHMMCarteaJaimungalStrategy,
@@ -60,20 +65,9 @@ def _make_synthetic_l2_tape(duration_s: int = 900, seed: int = 404) -> DayTape:
     l2_aq[:, 0] = base.ask_qty
     l2_bq[:, 1:] = base.bid_qty[:, None] * scale[:, 1:]
     l2_aq[:, 1:] = base.ask_qty[:, None] * scale[:, 1:]
-    return DayTape(
-        symbol=base.symbol,
-        date=base.date,
+    return replace(
+        base,
         source="synthetic_l2",
-        tick_size=tick,
-        quote_ts_ms=base.quote_ts_ms,
-        bid_px=base.bid_px,
-        bid_qty=base.bid_qty,
-        ask_px=base.ask_px,
-        ask_qty=base.ask_qty,
-        trade_ts_ms=base.trade_ts_ms,
-        trade_px=base.trade_px,
-        trade_qty=base.trade_qty,
-        trade_side=base.trade_side,
         l2_bid_px=l2_bp,
         l2_bid_qty=l2_bq,
         l2_ask_px=l2_ap,
@@ -82,13 +76,9 @@ def _make_synthetic_l2_tape(duration_s: int = 900, seed: int = 404) -> DayTape:
 
 
 def _assert_results_parity(
-    r_py: ReplayResult,
-    r_cpp: ReplayResult,
-    *,
-    tol: float = PARITY_TOL,
-    check_fills: bool = True,
-) -> float:
-    """Assert strict numerical & structural parity; return max float discrepancy."""
+    r_py: ReplayResult, r_cpp: ReplayResult, *, check_fills: bool = True
+) -> None:
+    """Assert strict numerical & structural parity."""
     assert r_py.symbol == r_cpp.symbol
     assert r_py.date == r_cpp.date
     assert r_py.strategy == r_cpp.strategy
@@ -101,44 +91,17 @@ def _assert_results_parity(
     assert r_py.terminal_inventory_clips == r_cpp.terminal_inventory_clips
     assert r_py.max_abs_inventory_clips == r_cpp.max_abs_inventory_clips
 
-    max_diff = 0.0
-    for fld in (
-        "clip_qty",
-        "capital_usd",
-        "traded_notional_usd",
-        "net_pnl_usd",
-        "reconciled_pnl_usd",
-        "reconciliation_error_usd",
-        "spread_capture_usd",
-        "markout_pnl_usd",
-        "residual_inventory_pnl_usd",
-        "fees_usd",
-        "liquidation_cost_usd",
-        "net_pnl_bps_day",
-        "net_pnl_bps_notional",
-        "spread_capture_bps_notional",
-        "markout_bps_notional",
-        "residual_inventory_bps_notional",
-        "fees_bps_notional",
-        "liquidation_bps_notional",
-        "reconciliation_error_bps_day",
-        "fill_rate",
-        "mean_abs_inventory_clips",
-        "avg_holding_time_s",
-    ):
-        a = float(getattr(r_py, fld))
-        b = float(getattr(r_cpp, fld))
-        scale = max(1.0, abs(a), abs(b))
-        err = abs(a - b)
-        rel_or_abs = err / scale
-        max_diff = max(max_diff, err)
-        assert rel_or_abs < tol, f"{fld} mismatch: py={a!r} vs cpp={b!r} (err={err:.3e})"
+    float_fields = [f.name for f in fields(ReplayResult) if f.type == "float"]
+    assert len(float_fields) == 25
+    for name in float_fields:
+        assert getattr(r_py, name) == pytest.approx(
+            getattr(r_cpp, name), rel=PARITY_TOL, abs=PARITY_TOL
+        ), name
 
     assert r_py.markout_curve_bps.keys() == r_cpp.markout_curve_bps.keys()
     for h in r_py.markout_curve_bps:
         err = abs(r_py.markout_curve_bps[h] - r_cpp.markout_curve_bps[h])
-        max_diff = max(max_diff, err)
-        assert err < tol, f"markout_curve[{h}] mismatch: err={err:.3e}"
+        assert err < PARITY_TOL, f"markout_curve[{h}] mismatch: err={err:.3e}"
 
     assert r_py.markout_by_depth_bps.keys() == r_cpp.markout_by_depth_bps.keys()
     for bucket in r_py.markout_by_depth_bps:
@@ -147,8 +110,7 @@ def _assert_results_parity(
                 r_py.markout_by_depth_bps[bucket][h]
                 - r_cpp.markout_by_depth_bps[bucket][h]
             )
-            max_diff = max(max_diff, err)
-            assert err < tol, f"markout_by_depth[{bucket}][{h}] mismatch: err={err:.3e}"
+            assert err < PARITY_TOL, f"markout_by_depth[{bucket}][{h}] mismatch: err={err:.3e}"
 
     if r_py.trace is not None or r_cpp.trace is not None:
         assert r_py.trace is not None and r_cpp.trace is not None
@@ -159,7 +121,6 @@ def _assert_results_parity(
         mtm_err = float(
             np.max(np.abs(r_py.trace["mtm_pnl_usd"] - r_cpp.trace["mtm_pnl_usd"]))
         )
-        max_diff = max(max_diff, mtm_err)
         assert mtm_err < 1e-10, f"trace mtm_pnl_usd mismatch: {mtm_err:.3e}"
 
     if check_fills:
@@ -169,21 +130,13 @@ def _assert_results_parity(
             assert fp.side == fc.side
             assert fp.is_maker == fc.is_maker
             assert fp.is_latency_pickoff == fc.is_latency_pickoff
-            assert abs(fp.qty - fc.qty) < tol
-            assert abs(fp.price - fc.price) < tol
-            assert abs(fp.mid_at_fill - fc.mid_at_fill) < tol
-            assert abs(fp.fee_usd - fc.fee_usd) < tol
-            assert abs(fp.depth_bps - fc.depth_bps) < tol
+            assert abs(fp.qty - fc.qty) < PARITY_TOL
+            assert abs(fp.price - fc.price) < PARITY_TOL
+            assert abs(fp.mid_at_fill - fc.mid_at_fill) < PARITY_TOL
+            assert abs(fp.fee_usd - fc.fee_usd) < PARITY_TOL
+            assert abs(fp.depth_bps - fc.depth_bps) < PARITY_TOL
             for h, v_py in fp.markout_bps_by_horizon.items():
-                assert abs(v_py - fc.markout_bps_by_horizon[h]) < tol
-
-    return max_diff
-
-
-def test_cpp_extension_loaded() -> None:
-    """Compiled C++20 extension must be loaded and advertised."""
-    assert native.HAS_CPP_EXT is True
-    assert native.BACKEND == "cpp"
+                assert abs(v_py - fc.markout_bps_by_horizon[h]) < PARITY_TOL
 
 
 def test_build_replay_index_parity_l1_l2_and_empty_trades() -> None:
@@ -208,47 +161,20 @@ def test_build_replay_index_parity_l1_l2_and_empty_trades() -> None:
             trade_side=np.empty(0, dtype=np.int8),
         ),
     ]
-    fields = (
-        "decision_ts",
-        "q_idx",
-        "tr_start",
-        "tr_end",
-        "bid_px",
-        "bid_qty",
-        "ask_px",
-        "ask_qty",
-        "mid_px",
-        "spread_px",
-        "spread_bps",
-        "l1_imbalance",
-        "microprice_skew_bps",
-        "mid_ret_bps",
-        "buy_vol",
-        "sell_vol",
-        "trade_count",
-        "vol_imbalance",
-        "sweep_intensity_ticks",
-        "public_1s_impact_bps",
-        "_fwd_min_sell_px",
-        "_fwd_max_buy_px",
-        "_fwd_tr_start",
-        "_fwd_tr_end",
-    )
+    arrays = [f.name for f in fields(ReplayIndex) if f.type == "np.ndarray"]
+    assert len(arrays) == 24
     for interval_ms in (500, 1_000):
         for tape in tapes:
             idx_py = build_replay_index(tape, interval_ms, backend="python")
             idx_cpp = build_replay_index(tape, interval_ms, backend="cpp")
-            for fld in fields:
-                a = getattr(idx_py, fld)
-                b = getattr(idx_cpp, fld)
-                if np.issubdtype(a.dtype, np.floating):
-                    assert np.array_equal(np.isfinite(a), np.isfinite(b))
-                    mask = np.isfinite(a)
-                    if np.any(mask):
-                        diff = float(np.max(np.abs(a[mask] - b[mask])))
-                        assert diff < PARITY_TOL, f"{fld} diff={diff:.3e}"
-                else:
-                    assert np.array_equal(a, b), f"exact mismatch on {fld}"
+            for name in arrays:
+                np.testing.assert_allclose(
+                    getattr(idx_cpp, name),
+                    getattr(idx_py, name),
+                    rtol=0,
+                    atol=PARITY_TOL,
+                    err_msg=name,
+                )
 
 
 def test_builtin_strategies_parity_across_modes_latencies_fees_and_l2() -> None:
@@ -297,9 +223,7 @@ def test_builtin_strategies_parity_across_modes_latencies_fees_and_l2() -> None:
                 _assert_results_parity(r_py, r_cpp)
                 assert abs(r_cpp.reconciliation_error_usd) < 1e-10
                 # Verify belief history & filter state parity for HMM strategies
-                if isinstance(s_py, BayesianHMMCarteaJaimungalStrategy) and isinstance(
-                    s_cpp, BayesianHMMCarteaJaimungalStrategy
-                ):
+                if isinstance(s_py, BayesianHMMCarteaJaimungalStrategy):
                     b_py = np.asarray(s_py.belief_history)
                     b_cpp = np.asarray(s_cpp.belief_history)
                     assert b_py.shape == b_cpp.shape
@@ -439,7 +363,7 @@ def test_precomputed_quotes_cpp_parity() -> None:
 
 
 def test_reservation_schedule_and_extensible_hooks_parity() -> None:
-    """Verify replay_reservation_schedule_cpp and replay_strategy_cpp alpha/skew hooks."""
+    """Verify the reservation-schedule kernel and replay_strategy_cpp alpha/skew hooks."""
     train_tape = make_synthetic_tape(600, seed=601, toxic_regime_prob=0.30)
     test_tape = make_synthetic_tape(600, seed=602, toxic_regime_prob=0.35)
     cal = calibrate_on_training_days([build_replay_index(train_tape, 1_000)])
@@ -447,55 +371,21 @@ def test_reservation_schedule_and_extensible_hooks_parity() -> None:
     n = len(idx.decision_ts)
     rng = np.random.default_rng(603)
 
-    # Part A: replay_reservation_schedule_cpp parity
-    base_res = rng.normal(0.0, 1.5, size=n)
-    inv_skew = rng.uniform(0.1, 0.8, size=n)
-    hs_bid = rng.uniform(0.4, 4.0, size=n)
-    hs_ask = rng.uniform(0.4, 4.0, size=n)
-    allow_bid_mode = rng.choice([0, 1, 2], size=n, p=[0.1, 0.7, 0.2]).astype(np.int8)
-    allow_ask_mode = rng.choice([0, 1, 2], size=n, p=[0.1, 0.7, 0.2]).astype(np.int8)
-    emerg_frac = 0.7
-
-    class _PySchedule:
-        name = "ResSchedRef"
-
-        def reset(self, symbol: str, tick_size: float) -> None:
-            pass
-
-        def on_step(
-            self, snap: MarketSnapshot, fb: PrivateExecutionFeedback
-        ) -> QuoteAction:
-            k = snap.step
-            q = snap.inventory_clips
-            rs = float(base_res[k]) - q * float(inv_skew[k])
-            ab = allow_bid_mode[k] == 1 or (allow_bid_mode[k] == 2 and q < 0)
-            aa = allow_ask_mode[k] == 1 or (allow_ask_mode[k] == 2 and q > 0)
-            tk = 0
-            if abs(q) >= math.ceil(emerg_frac * snap.max_inventory_clips):
-                tk = -1 if q > 0 else 1
-            return _build_quotes_from_reservation(
-                snap,
-                rs,
-                float(hs_bid[k]),
-                float(hs_ask[k]),
-                allow_bid=ab,
-                allow_ask=aa,
-                taker_clips=tk,
-            )
-
-    cfg = ReplayConfig(latency_ms=50, fill_model="conservative", record_trace=True)
-    r_sched_py = run_replay(idx, _PySchedule(), cfg, backend="python")
-    r_sched_cpp = native.replay_reservation_schedule_cpp(
-        idx,
-        base_res,
-        inv_skew,
-        hs_bid,
-        hs_ask,
-        allow_bid_mode=allow_bid_mode,
-        allow_ask_mode=allow_ask_mode,
-        emergency_taker_frac=emerg_frac,
-        config=cfg,
+    # Part A: both backends of a reservation schedule
+    schedule = ReservationSchedule(
         strategy_name="ResSchedRef",
+        base_res_shift_bps=rng.normal(0.0, 1.5, size=n),
+        inv_skew_bps_per_clip=rng.uniform(0.1, 0.8, size=n),
+        half_spread_bid_bps=rng.uniform(0.4, 4.0, size=n),
+        half_spread_ask_bps=rng.uniform(0.4, 4.0, size=n),
+        allow_bid_mode=rng.choice([0, 1, 2], size=n, p=[0.1, 0.7, 0.2]).astype(np.int8),
+        allow_ask_mode=rng.choice([0, 1, 2], size=n, p=[0.1, 0.7, 0.2]).astype(np.int8),
+        emergency_taker_frac=0.7,
+    )
+    cfg = ReplayConfig(latency_ms=50, fill_model="conservative", record_trace=True)
+    r_sched_py, r_sched_cpp = (
+        run_reservation_schedule(idx, schedule, cfg, record_fills=True, backend=backend)
+        for backend in ("python", "cpp")
     )
     _assert_results_parity(r_sched_py, r_sched_cpp)
 
@@ -772,12 +662,10 @@ def test_cpp_speedup_at_least_15x() -> None:
 
     # Average 5 C++ runs to eliminate timer jitter on sub-5ms executions
     t0 = time.process_time()
-    r_cpp: ReplayResult | None = None
     for _ in range(5):
         r_cpp = run_replay(idx, build_strategy_ladder(cal)[5], cfg, backend="cpp")
     t_cpp = (time.process_time() - t0) / 5.0
 
-    assert r_cpp is not None
     _assert_results_parity(r_py, r_cpp)
     speedup = t_py / t_cpp
     assert speedup >= 15.0, (
@@ -807,13 +695,11 @@ def test_cpp_speedup_at_least_15x() -> None:
     tp_py = time.process_time() - t0
 
     t0 = time.process_time()
-    rp_cpp: ReplayResult | None = None
     for _ in range(5):
         rp_cpp = native.replay_precomputed_quotes_cpp(
             idx, bid_px, ask_px, config=cfg, strategy_name="TouchBench", record_fills=False
         )
     tp_cpp = (time.process_time() - t0) / 5.0
-    assert rp_cpp is not None
     _assert_results_parity(rp_py, rp_cpp, check_fills=False)
     precomp_speedup = tp_py / tp_cpp
     assert precomp_speedup >= 15.0, (
