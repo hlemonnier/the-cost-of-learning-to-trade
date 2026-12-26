@@ -35,7 +35,7 @@ A fill changes a trader’s inventory and can reveal how other traders are behav
 
 An earlier simulator let a small trade fill an entire order. Read the [correction and its consequences](post_mortem/paper.md) alongside the [revised results](report/RESEARCH_REPORT.md).
 
-## Run the offline checks
+## Quickstart & Reproduction
 
 Use Python 3.12 and a C++20 compiler. The commands below use generated observations and the bundled research outputs. They do not download market data. The optional market parity test needs [three cached days](REPRODUCING.md#real-market-replay-parity).
 
@@ -50,9 +50,9 @@ python verification/verify_pipeline.py --out outputs/reproduction/pipeline
 
 The final check compares two independent runs with empty caches. Agreement checks reproducibility. The [mathematical appendix](docs/mathematical_appendix.md) and [market study](results/market/) address separate questions.
 
-## Research design
+## Thesis
 
-Every passive quote alters inventory and reveals information about adverse selection in the order flow. This project studies the economic value of execution feedback in three settings.
+Three complementary studies connect theoretical limits, controlled simulations and historical replay.
 
 1. **Theory & Fast Switching-Regime DP (`src/trade_learning/`).** Non-asymptotic switching-regime regret lower bounds via Mrs. Gerber's Lemma (**11.5%–59.7%** of the reset model's DP regret at $\theta \in \{0.35, 0.50, 0.65\}$), a **7.5× faster / 4.0× smaller** Chebyshev-Lobatto + turnpike Bellman solver, Rao-Blackwellized evaluation (**9.4×** variance reduction), and stress-resilient adaptive filtering.
 2. **Bayes-Adaptive Phase Boundary (`src/trade_learning/bayes_adaptive/`).** A compact `int8` joint-belief DP solver (**91×–130×** smaller than dense float64 Q-tables) mapping 20 regimes across symmetric and benign-vs-toxic flows—pinpointing exactly when Bayes-adaptive control beats Q-MDP by **30%–40%** of uncertainty cost versus when Q-MDP is within **0.07%** of optimal.
@@ -60,7 +60,9 @@ Every passive quote alters inventory and reveals information about adverse selec
 
 ---
 
-## Findings
+## Headline Verified Results
+
+<a name="1-real-market-study-queue-position-decides-and-fill-conditioned-quoting-survives-a-holdout"></a>
 
 ### 1. Historical replay and queue position
 
@@ -96,7 +98,7 @@ These numbers replace earlier ones that were wrong. The previous engine let a ti
 
 | Benchmark (`results/core_benchmarks.json`) | Baseline | Upgraded | Impact |
 |:--|:--|:--|:--|
-| Bellman solver `(0.65, 0.002, T=300)` | Uniform `B=1281, Q=161` (`30.43s`, `1.22 GB`) | Chebyshev `B=321, Q=81` (`4.08s`, `306 MB`) | **7.5× faster, 4.0× smaller**, error `+0.000905` (< U641) |
+| Bellman solver `(0.65, 0.002, T=300)` | Uniform `B=1281, Q=161` (30.43s, 1.22 GB) | Chebyshev `B=321, Q=81` (4.08s, 306 MB) | **7.5× faster, 4.0× smaller**, error `+0.000905` (< U641) |
 | Flow symmetry ablation `(0.65, 0.002)` | Symmetric $\rho\in\{\pm\theta\}$: `+5.864` | Benign–toxic $\rho\in\{0,+\theta\}$: `+0.988` | **5.9× contraction**, 5.2× in exact values (`+3.407 -> 0.000` at $\kappa=0.02$) |
 | Lightweight exploration vs active DP | Zero-exploration `noinfo` | `belief_ucb` (`c=0.5`) on 0.39s `noinfo` table | Captures **79.3%–92.6%** of active DP's gain under symmetric flow at $\kappa=0.002$, but does worse than `noinfo` in 12 of 18 settings (`results/exploration_map.json`) |
 | Switching-regime lower bound ($\kappa>0$) | Stationary reset bound only | Mrs. Gerber + MI fixed-point bound | **11.5%–59.7%** of reset-model DP regret at $\theta \in \{0.35, 0.50, 0.65\}$ |
@@ -137,7 +139,7 @@ python -m trade_learning.market.frontier --mode smoke --out-dir outputs/reproduc
 
 See the [reproduction guide](REPRODUCING.md) for the pinned environment, Python fallback, 216 asset-days, 240-cell frontier and Tardis level-two replay. If a parsed file belongs to a different source, symbol, date or time grid, the loader stops. Use a fresh cache directory to preserve the original data for comparison.
 
-## Repository guide
+## Repository Structure
 
 - [src/trade_learning/](src/trade_learning/) — Core model, batched simulator, exact/adaptive HMM filter, Chebyshev Bellman DP, exploration policies, switching-regime theory, statistics
 - [src/trade_learning/bayes_adaptive/](src/trade_learning/bayes_adaptive/) — Generalized two-model compact `int8` joint-belief DP solver, Rao-Blackwell evaluator, phase-boundary runner
