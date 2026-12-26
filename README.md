@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>When is execution feedback worth paying for?</strong><br>
-  Information-theoretic bounds, Chebyshev/Bayes-adaptive market-making control, and walk-forward LOB backtesting on Binance Futures.
+  Theory, controlled simulations and historical order-book replay.
 </p>
 
 <p align="center">
@@ -20,15 +20,39 @@
   <a href="report/RESEARCH_REPORT.md">Unified Research Report</a> ·
   <a href="docs/model_spec.md">Model Specification</a> ·
   <a href="docs/mathematical_appendix.md">Mathematical Appendix</a> ·
-  <a href="REPRODUCING.md">Reproduce Everything</a> ·
+  <a href="REPRODUCING.md">Reproduction guide</a> ·
+  <a href="post_mortem/paper.md">Four failed backtests</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
 ---
 
-## Thesis
+## What changes when a quote gets filled?
 
-Every passive quote alters inventory and reveals information about adverse selection in the order flow. This project quantifies the exact economic value of execution feedback across three layers:
+A fill changes a trader’s inventory and can reveal how other traders are behaving. The models below estimate the value of that information. The market replay then asks whether a strategy can use it after costs.
+
+**Queue position changed the sign of the result.** On 32 held-out days, the fill-conditioned strategy averaged +101.95 basis points per day at the front of the simulated queue and −9.63 at the back. The front is an optimistic scenario. A small additional fee would erase its edge.
+
+An earlier simulator let a small trade fill an entire order. Read the [correction and its consequences](post_mortem/paper.md) alongside the [revised results](report/RESEARCH_REPORT.md).
+
+## Run the offline checks
+
+Use Python 3.12 and a C++20 compiler. The commands below use generated observations and the bundled research outputs. They do not download market data. The optional market parity test needs [three cached days](REPRODUCING.md#real-market-replay-parity).
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+TCLT_REQUIRE_CPP=1 python -m pip install -e ".[dev,report]"
+ruff check src tests verification report post_mortem setup.py
+python -m pytest -q -W error tests/
+python verification/verify_pipeline.py --out outputs/reproduction/pipeline
+```
+
+The final check compares two independent runs with empty caches. Agreement checks reproducibility. The [mathematical appendix](docs/mathematical_appendix.md) and [market study](results/market/) address separate questions.
+
+## Research design
+
+Every passive quote alters inventory and reveals information about adverse selection in the order flow. This project studies the economic value of execution feedback in three settings.
 
 1. **Theory & Fast Switching-Regime DP (`src/trade_learning/`).** Non-asymptotic switching-regime regret lower bounds via Mrs. Gerber's Lemma (**11.5%–59.7%** of the reset model's DP regret at $\theta \in \{0.35, 0.50, 0.65\}$), a **7.5× faster / 4.0× smaller** Chebyshev-Lobatto + turnpike Bellman solver, Rao-Blackwellized evaluation (**9.4×** variance reduction), and stress-resilient adaptive filtering.
 2. **Bayes-Adaptive Phase Boundary (`src/trade_learning/bayes_adaptive/`).** A compact `int8` joint-belief DP solver (**91×–130×** smaller than dense float64 Q-tables) mapping 20 regimes across symmetric and benign-vs-toxic flows—pinpointing exactly when Bayes-adaptive control beats Q-MDP by **30%–40%** of uncertainty cost versus when Q-MDP is within **0.07%** of optimal.
@@ -36,9 +60,9 @@ Every passive quote alters inventory and reveals information about adverse selec
 
 ---
 
-## Headline Verified Results
+## Findings
 
-### 1. Real-Market Study: Queue Position Decides, and Fill-Conditioned Quoting Survives a Holdout
+### 1. Historical replay and queue position
 
 Train `Aug 8–13` $\to$ validation `Aug 14–15` $\to$ 32 chronological OOS days (`Aug 16–Sep 16`, 96 asset-days) $\to$ **32 holdout days** (every sixth day from `2023-09-17` to `2024-03-21`, run once with everything frozen). All at `50 ms` latency, `$10,000` clips and `0 bps` maker fee, with orders joining the **back** or the **front** of the queue (`results/market/multi_regime_summary.json`):
 
@@ -51,8 +75,8 @@ Train `Aug 8–13` $\to$ validation `Aug 14–15` $\to$ 32 chronological OOS day
 | `M4_AsymSkewLeadLagHMM_CJ` | -141.38 | -23.28 | -0.070 | -59.86 | -6.24 | 3.92 | -0.038 |
 | **`M5_FillEdge`** | -3.93 | +166.73 | +0.224 | -9.63 | **+101.95** | 20.49 | **+0.129** |
 
-- **From the back of the queue, nothing makes money.** Every strategy loses, and most of the improvement from `B3` to `M4` (`+226.55 bps/day`) comes from trading less (`+235.47`), not from a better edge (`-8.93`).
-- **From the front, `M5` earns `+101.95 bps/day` on the holdout** (95% CI `[+60.16, +143.73]`, 28 of 32 days positive). `M3` and `M4` forecast the price move. `M5` predicts whether the *fill* will pay and quotes only then.
+- **Every strategy lost money from the back of the simulated queue.** Most of the improvement from `B3` to `M4` (`+226.55 bps/day`) comes from trading less (`+235.47`), not from a better edge (`-8.93`).
+- **From the front, `M5` earned `+101.95 bps/day` on the holdout** (95% CI `[+60.16, +143.73]`, 28 of 32 days positive). `M3` and `M4` forecast the price move. `M5` predicts whether the *fill* will pay and quotes only then.
 - **Limits of that result.** Front-of-queue priority is an upper bound for a live order. The edge is `0.13 bps` per traded dollar, so a larger maker fee removes it. `BTCUSDT` provides almost all of it (`+285.54`, against `+5.91` on `ETHUSDT` and `+14.38` on `SOLUSDT`).
 - **Private feedback helps slightly.** `M2 - M1` is `+20.60 bps/day` on the OOS days and `+12.52` on the holdout, mostly because `M2` quotes less.
 - **Causal alpha (`multi_regime_alpha_ic.csv`):** the 5s forward-return IC is `+0.2009` on `BTCUSDT`, `+0.1939` on `ETHUSDT` and `+0.1541` on `SOLUSDT`, with `btc_ts <= target_ts` enforced.
@@ -94,50 +118,37 @@ Read the complete unified analysis in [report/RESEARCH_REPORT.md](report/RESEARC
 
 ---
 
-## Quickstart & Reproduction
+## Rebuild the paper
+
+The PDF builder uses Typst and the curated results. Write to a separate file to keep the original paper available for comparison.
 
 ```bash
-git clone https://github.com/hlemonnier/the-cost-of-learning-to-trade.git
-cd the-cost-of-learning-to-trade
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[dev]"
-
-# 1. Strict static analysis (0 per-file ignores) and full offline test suite (incl. C++20 parity & alpha causality)
-ruff check src tests verification report post_mortem setup.py
-python -m pytest -v -W error tests/
-
-# 2. Cold-cache end-to-end synthetic pipeline check (<5s)
-python verification/verify_pipeline.py --out outputs/reproduction/pipeline
-
-# 3. Bayes-adaptive phase boundary (compact int8 DP + Rao-Blackwellized verification)
-python -m trade_learning.bayes_adaptive.phase_boundary --out outputs/reproduction/bayes_adaptive
-
-# 4. Multi-regime LOB & breakeven frontier smoke check (<30s, auto-downloads SHA-256-verified Binance data)
-python -m trade_learning.market.frontier --mode smoke --out-dir outputs/reproduction/frontier_smoke --cache-dir data/cache
-
-# 5. Rebuild the publication-grade research PDF deterministically (zero TeX install)
-uvx --from typst python report/build_pdf.py --check-determinism
+python report/build_pdf.py --check-determinism --out outputs/reproduction/paper.pdf
 ```
 
-See [REPRODUCING.md](REPRODUCING.md) for C++20 extension build flags (`TCLT_REQUIRE_CPP=1` / fallback), pinned lockfile setup, the full 216-asset-day study with its 240-cell frontier, Tardis L2 replays, and standalone component verifiers.
+## Other reproductions
 
----
+The first command computes the Bayes-adaptive phase boundary offline. The second downloads public market archives to exercise the replay pipeline. A short replay checks the workflow and cannot reproduce the full market results.
 
-## Repository Structure
+```bash
+python -m trade_learning.bayes_adaptive.phase_boundary --out outputs/reproduction/bayes_adaptive
+python -m trade_learning.market.frontier --mode smoke --out-dir outputs/reproduction/frontier_smoke --cache-dir data/cache
+```
 
-| Path | Contents |
-|---|---|
-| [src/trade_learning/](src/trade_learning/) | Core model, batched simulator, exact/adaptive HMM filter, Chebyshev Bellman DP, exploration policies, switching-regime theory, statistics |
-| [src/trade_learning/bayes_adaptive/](src/trade_learning/bayes_adaptive/) | Generalized two-model compact `int8` joint-belief DP solver, Rao-Blackwell evaluator, phase-boundary runner |
-| [src/trade_learning/market/](src/trade_learning/market/) | Zero-dep C++20 replay & HMM kernels (`_fast_replay.cpp`, `native.py`), SHA-256 Binance/Tardis loader, causal cross-asset lead-lag & Hawkes alphas (`alpha.py`), fill-conditioned quoting (`fill_edge.py`), `B0..M5` strategies, 40-day, holdout & 240-cell frontier runner (`frontier.py`), Newey-West HAC metrics & plots |
-| [setup.py](setup.py) | Optional ISO C++20 extension build (`-std=c++20 -O3`, zero external C++ deps, automatic Python fallback) |
-| [tests/](tests/) | Automated invariants, core upgrades, Bayes-adaptive math, zero-leakage market replay, C++20 bit-exact parity (`test_cpp_parity.py`), hand-computed fills (`test_execution_model.py`), fill-edge model (`test_fill_edge.py`), causal alpha/frontier (`test_market_alpha.py`), and strict repo hygiene tests |
-| [results/](results/) | Verified benchmark JSON/CSV summaries (including `cpp_benchmark.json`, `multi_regime_summary.json`, `breakeven_frontier.json`) and publication figures `fig1..fig6` |
-| [report/](report/) | [Research Paper PDF](report/Cost_of_Learning_to_Trade.pdf), [Unified Quant Research Report](report/RESEARCH_REPORT.md), and deterministic Typst PDF builder ([build_pdf.py](report/build_pdf.py)) |
-| [post_mortem/](post_mortem/) | Paper on four published gains that did not last, this repository's `M4` among them: [text](post_mortem/paper.md), [PDF](post_mortem/paper.pdf), eight frozen checks and the scripts behind every result |
-| [docs/](docs/) | [Model specification](docs/model_spec.md) and [mathematical proofs appendix](docs/mathematical_appendix.md) |
-| [verification/](verification/) | Standalone cold-cache pipeline, environment, theory, control, and mechanism verifiers |
+See the [reproduction guide](REPRODUCING.md) for the pinned environment, Python fallback, 216 asset-days, 240-cell frontier and Tardis level-two replay. If a parsed file belongs to a different source, symbol, date or time grid, the loader stops. Use a fresh cache directory to preserve the original data for comparison.
+
+## Repository guide
+
+- [src/trade_learning/](src/trade_learning/) — Core model, batched simulator, exact/adaptive HMM filter, Chebyshev Bellman DP, exploration policies, switching-regime theory, statistics
+- [src/trade_learning/bayes_adaptive/](src/trade_learning/bayes_adaptive/) — Generalized two-model compact `int8` joint-belief DP solver, Rao-Blackwell evaluator, phase-boundary runner
+- [src/trade_learning/market/](src/trade_learning/market/) — Zero-dep C++20 replay & HMM kernels (`_fast_replay.cpp`, `native.py`), SHA-256 Binance/Tardis loader, causal cross-asset lead-lag & Hawkes alphas (`alpha.py`), fill-conditioned quoting (`fill_edge.py`), `B0..M5` strategies, 40-day, holdout & 240-cell frontier runner (`frontier.py`), Newey-West HAC metrics & plots
+- [setup.py](setup.py) — Optional ISO C++20 extension build (`-std=c++20 -O3`, zero external C++ deps, automatic Python fallback)
+- [tests/](tests/) — Automated invariants, core upgrades, Bayes-adaptive math, zero-leakage market replay, C++20 bit-exact parity (`test_cpp_parity.py`), hand-computed fills (`test_execution_model.py`), fill-edge model (`test_fill_edge.py`), causal alpha/frontier (`test_market_alpha.py`), and strict repo hygiene tests
+- [results/](results/) — Verified benchmark JSON/CSV summaries (including `cpp_benchmark.json`, `multi_regime_summary.json`, `breakeven_frontier.json`) and publication figures `fig1..fig6`
+- [report/](report/) — [Research Paper PDF](report/Cost_of_Learning_to_Trade.pdf), [Unified Quant Research Report](report/RESEARCH_REPORT.md), and deterministic Typst PDF builder ([build_pdf.py](report/build_pdf.py))
+- [post_mortem/](post_mortem/) — Paper on four published gains that did not last, this repository's `M4` among them: [text](post_mortem/paper.md), [PDF](post_mortem/paper.pdf), eight frozen checks and the scripts behind every result
+- [docs/](docs/) — [Model specification](docs/model_spec.md) and [mathematical proofs appendix](docs/mathematical_appendix.md)
+- [verification/](verification/) — Standalone cold-cache pipeline, environment, theory, control, and mechanism verifiers
 
 ## License & Citation
 

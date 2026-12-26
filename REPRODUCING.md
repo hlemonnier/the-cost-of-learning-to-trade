@@ -4,12 +4,12 @@ All commands run from the repository root. Core synthetic benchmarks, Bayes-adap
 
 ## Installation
 
-Python 3.12+ is required. Both editable and standard non-editable wheel installations automatically compile the optional zero-dependency ISO C++20 replay extension (`trade_learning.market._fast_replay`, falling back cleanly to the pure-Python reference when no C++20 compiler is present):
+Python 3.12+ is required. Use a C++20 compiler for the full parity checks. The command below requires a successful extension build. The optional Python-only setup is listed separately.
 
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
-TCLT_REQUIRE_CPP=1 python -m pip install -e ".[dev]"
+TCLT_REQUIRE_CPP=1 python -m pip install -e ".[dev,report]"
 ```
 
 For non-editable wheel installation (matching CI):
@@ -21,25 +21,26 @@ TCLT_REQUIRE_CPP=1 python -m pip install .
 To force the pure-Python fallback backend explicitly:
 
 ```bash
-TCLT_DISABLE_CPP=1 python -m pip install --no-build-isolation .
+TCLT_DISABLE_CPP=1 python -m pip install .
 ```
 
-For exact pinned dependency versions:
+For the pinned runtime, tests and report builder, use a fresh Python 3.12 environment. Let pip install the build tools in isolation.
 
 ```bash
 python -m pip install -r requirements-lock.txt
-python -m pip install --no-deps --no-build-isolation .
+TCLT_REQUIRE_CPP=1 python -m pip install --no-deps .
+python -m pip check
 ```
 
 ## 1. Static Analysis, Unit Tests & Cold Smoke Pipeline (Offline)
 
 ```bash
-ruff check src tests verification report setup.py
+ruff check src tests verification report post_mortem setup.py
 python -m pytest -v -W error tests/
 python verification/verify_pipeline.py --out outputs/reproduction/pipeline
 ```
 
-`pytest` executes all nine test modules (`test_doc_hygiene.py`, `test_invariants.py`, `test_core_upgrades.py`, `test_bayes_adaptive.py`, `test_market_microstructure.py`, `test_execution_model.py`, `test_fill_edge.py`, `test_cpp_parity.py`, `test_market_alpha.py`) with warnings promoted to errors. `verify_pipeline.py` launches two independent cold-cache subprocesses and checks exact equality across all 672 smoke episode records.
+`pytest` runs the suite with warnings promoted to errors. The development extra includes the statistical reference used by the post-mortem checks. `verify_pipeline.py` launches two independent cold-cache subprocesses and checks exact equality across all 672 smoke episode records.
 
 ### Real-market replay parity
 
@@ -67,12 +68,12 @@ Reproduces both `baseline_reconciliation.json` (`17x33x33 GH25`, 30,000 paired R
 
 Without an output option, market and Bayes-adaptive runs write under `outputs/reproduction/`. To replace the curated evidence deliberately, pass `--out-dir results/market` or `--out results/bayes_adaptive`.
 
-Fast 2-day `SOLUSDT` smoke check (<30s, downloads ~15 MB to gitignored `data/cache`):
+A small replay downloads public inputs to the ignored `data/cache` directory. Pass `--skip-l2` to use only the Binance feed.
 
 ```bash
 python -m trade_learning.market.backtest \
   --mode smoke \
-  --out outputs/reproduction/market_smoke \
+  --out-dir outputs/reproduction/market_smoke \
   --cache-dir data/cache
 ```
 
@@ -85,7 +86,7 @@ python -m trade_learning.market.frontier \
   --cache-dir data/cache
 ```
 
-Fast multi-regime smoke check (<30s):
+Short multi-regime replay
 
 ```bash
 python -m trade_learning.market.frontier \
@@ -99,7 +100,7 @@ Baseline 33-asset-day Binance study (`fig1..fig4`):
 ```bash
 python -m trade_learning.market.backtest \
   --mode full \
-  --out outputs/reproduction/market_full \
+  --out-dir outputs/reproduction/market_full \
   --cache-dir data/cache \
   --skip-l2
 ```
@@ -169,9 +170,7 @@ Reference runs default to `outputs/reproduction/uniform_reference/<profile>/`. U
 `report/build_pdf.py` compiles [report/paper.typ](report/paper.typ) directly from the verified JSON/CSV metrics and figures in `results/` using Typst's self-contained Python wheel and embedded fonts (under 1 second, byte-for-byte deterministic, no TeX distribution required):
 
 ```bash
-# Zero-install invocation via uvx
-uvx --from typst python report/build_pdf.py --check-determinism
-
-# Or with typst installed in the active environment (pip install typst)
-python report/build_pdf.py --check-determinism
+python report/build_pdf.py --check-determinism --out outputs/reproduction/paper.pdf
 ```
+
+Use the `report` extra from the installation step above. The output path keeps this build separate from the [published PDF](report/Cost_of_Learning_to_Trade.pdf).

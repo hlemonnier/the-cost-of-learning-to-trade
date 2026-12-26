@@ -501,10 +501,33 @@ def _save_tape_npz(tape: DayTape, npz_path: Path, meta_path: Path) -> None:
     os.replace(tmp_meta, meta_path)
 
 
-def _load_tape_npz(npz_path: Path, meta_path: Path) -> DayTape:
+def _load_tape_npz(
+    npz_path: Path,
+    meta_path: Path,
+    *,
+    spec: AssetSpec,
+    date: str,
+    source: str,
+    quote_grid_ms: int,
+) -> DayTape:
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     if meta.get("schema_version") != CACHE_SCHEMA_VERSION:
         raise ValueError("Cache schema version mismatch")
+    # A verified download for another market or day is still the wrong input.
+    expected = {
+        "symbol": spec.symbol,
+        "date": date,
+        "source": source,
+        "tick_size": spec.tick_size,
+        "quote_grid_ms": quote_grid_ms,
+    }
+    for key, value in expected.items():
+        fields = meta.get("provenance", {}) if key == "quote_grid_ms" else meta
+        if fields.get(key) != value:
+            raise ValueError(
+                f"Cached {key} mismatch in {meta_path}: expected {value!r}, "
+                f"found {fields.get(key)!r}. Rebuild this day in a fresh cache directory."
+            )
     with np.load(npz_path, allow_pickle=False) as data:
         return DayTape(
             symbol=str(meta["symbol"]),
@@ -532,7 +555,10 @@ def load_binance_um_day(
     npz_path = parsed_dir / f"{spec.symbol}_{date}_g{quote_grid_ms}.npz"
     meta_path = parsed_dir / f"{spec.symbol}_{date}_g{quote_grid_ms}.json"
     if npz_path.exists() and meta_path.exists():
-        cached = _load_tape_npz(npz_path, meta_path)
+        cached = _load_tape_npz(
+            npz_path, meta_path, spec=spec, date=date,
+            source="binance_vision_um", quote_grid_ms=quote_grid_ms,
+        )
         # A cache built without verification cannot satisfy a verified request.
         if not verify_checksum or cached.provenance.get("checksum_verified"):
             return cached
@@ -767,7 +793,10 @@ def load_tardis_l2_day(
     npz_path = parsed_dir / f"{exchange}_{spec.symbol}_{date}_g{quote_grid_ms}.npz"
     meta_path = parsed_dir / f"{exchange}_{spec.symbol}_{date}_g{quote_grid_ms}.json"
     if npz_path.exists() and meta_path.exists():
-        return _load_tape_npz(npz_path, meta_path)
+        return _load_tape_npz(
+            npz_path, meta_path, spec=spec, date=date,
+            source=f"tardis_{exchange}_l2", quote_grid_ms=quote_grid_ms,
+        )
 
     y, m, d = date.split("-")
     b5_url = (
